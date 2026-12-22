@@ -7,8 +7,10 @@
 mod client;
 mod forms;
 mod i18n;
+mod lan;
 mod prefs;
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -56,9 +58,22 @@ const COL_ACTIONS: f32 = 214.;
 // Entry point
 // ---------------------------------------------------------------------------
 
-pub fn run_gui(config: AppConfig) -> Result<(), String> {
-    let startup_prefs = UiPrefs::load(&config.data_dir);
+fn lan_bind(enabled: bool) -> IpAddr {
+    if enabled {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    }
+}
+
+pub fn run_gui(mut config: AppConfig) -> Result<(), String> {
+    let mut startup_prefs = UiPrefs::load(&config.data_dir);
     set_language(startup_prefs.language);
+    if config.proxy_bind_explicit {
+        startup_prefs.lan_access = !config.proxy_bind.is_loopback();
+    } else {
+        config.proxy_bind = lan_bind(startup_prefs.lan_access);
+    }
     application()
         // `AllAssets` registers the full Lucide catalog; the smaller default
         // bundle leaves most of the icons used on our pages blank.
@@ -306,6 +321,8 @@ pub(crate) struct AppRoot {
     busy_provider: Option<String>,
     test_result: Option<(String, TestResult)>,
     prefs: UiPrefs,
+    lan_busy: bool,
+    firewall_busy: bool,
     /// Full value of the key created during this GUI session, shown in a
     /// dismissible card until the user hides it or creates another one.
     recent_secret: Option<RecentSecret>,
@@ -344,6 +361,8 @@ impl AppRoot {
             busy_provider: None,
             test_result: None,
             prefs,
+            lan_busy: false,
+            firewall_busy: false,
             recent_secret: None,
         }
     }
@@ -377,6 +396,148 @@ impl AppRoot {
             cx,
         );
         cx.notify();
+    }
+
+    fn lan_enabled(&self) -> bool {
+        !self.config.proxy_bind.is_loopback()
+    }
+
+    /// Stop the current daemon, bind the proxy to all interfaces (or back to
+    /// loopback only), then restart it and persist the choice. The admin API
+    /// always stays on 127.0.0.1; only the forwarding proxy is changed.
+    fn set_lan_access_async(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.lan_busy || enabled == self.lan_enabled() {
+            return;
+        }
+        self.lan_busy = true;
+        cx.notify();
+        let old_config = self.config.clone();
+        let mut new_config = old_config.clone();
+        new_config.proxy_bind = lan_bind(enabled);
+        let task = cx.background_executor().spawn(async move {
+            if let Ok(client) = api_client(&old_config) {
+                let _ = client.shutdown();
+            }
+            for _ in 0..50 {
+                if !client::daemon_healthy(&old_config) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if client::daemon_healthy(&old_config) {
+                return Err((
+                    tr(
+                        "旧后台代理未能及时停止，局域网设置未生效，请重试。",
+                        "The old background proxy did not stop in time; LAN settings were not changed. Please retry.",
+                    )
+                    .to_string(),
+                    old_config,
+                ));
+            }
+            match load_snapshot(&new_config) {
+                Ok(snapshot) => {
+                    if snapshot.overview.proxy_bind != new_config.proxy_bind.to_string() {
+                        if let Ok(client) = api_client(&new_config) {
+                            let _ = client.shutdown();
+                        }
+                        for _ in 0..30 {
+                            if !client::daemon_healthy(&new_config) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        let _ = load_snapshot(&old_config);
+                        return Err((
+                            tr(
+                                "后台代理没有切换到新的监听地址，已恢复原设置。",
+                                "The background proxy did not switch to the new bind address; the previous setting was restored.",
+                            )
+                            .to_string(),
+                            old_config,
+                        ));
+                    }
+                    Ok((new_config, snapshot))
+                }
+                Err(message) => {
+                    // Best effort: bring the daemon back on its previous bind
+                    // so the desktop app stays usable.
+                    let _ = load_snapshot(&old_config);
+                    Err((message, old_config))
+                }
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.lan_busy = false;
+                match result {
+                    Ok((config, snapshot)) => {
+                        this.config = config;
+                        this.prefs.lan_access = enabled;
+                        if let Err(message) = this.prefs.save(&this.config.data_dir) {
+                            toast(window, NotificationType::Error, message, cx);
+                        }
+                        this.apply_snapshot(Ok(snapshot));
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            if enabled {
+                                tr(
+                                    "局域网访问已开启；其他设备请使用显示的局域网地址",
+                                    "LAN access enabled; other devices should use the LAN address shown below",
+                                )
+                            } else {
+                                tr(
+                                    "局域网访问已关闭；代理现在只监听本机",
+                                    "LAN access disabled; the proxy now listens on localhost only",
+                                )
+                            },
+                            cx,
+                        );
+                    }
+                    Err((message, old_config)) => {
+                        this.config = old_config;
+                        toast(window, NotificationType::Error, message, cx);
+                        this.refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn allow_firewall_async(&mut self, cx: &mut Context<Self>) {
+        if self.firewall_busy {
+            return;
+        }
+        self.firewall_busy = true;
+        cx.notify();
+        let port = self.config.proxy_port;
+        let task = cx
+            .background_executor()
+            .spawn(async move { lan::allow_windows_firewall(port) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.firewall_busy = false;
+                match result {
+                    Ok(()) => toast(
+                        window,
+                        NotificationType::Success,
+                        tr(
+                            "已在 Windows 防火墙中放行 Vaultkey（仅专用网络、本地子网）",
+                            "Vaultkey is now allowed through Windows Firewall (private networks, local subnet only)",
+                        ),
+                        cx,
+                    ),
+                    Err(message) => toast(window, NotificationType::Error, message, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn set_recent_secret(&mut self, name: String, secret: String) {
@@ -874,6 +1035,8 @@ impl AppRoot {
                     this.busy_provider = None;
                     this.test_result = None;
                     this.recent_secret = None;
+                    this.lan_busy = false;
+                    this.firewall_busy = false;
                     toast(
                         window,
                         NotificationType::Success,
@@ -2138,7 +2301,19 @@ impl AppRoot {
     fn render_guide(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let p = palette(cx);
         let overview = self.overview.clone();
-        let proxy_base = format!("{}/v1", self.config.proxy_url());
+        let lan_enabled = self.lan_enabled();
+        let local_proxy_base = format!("{}/v1", self.config.proxy_url());
+        let lan_base = if lan_enabled {
+            if self.config.proxy_bind.is_unspecified() {
+                lan::detect_lan_ipv4()
+                    .map(|ip| format!("http://{ip}:{}/v1", self.config.proxy_port))
+            } else {
+                Some(format!("{}/v1", self.config.proxy_listen_url()))
+            }
+        } else {
+            None
+        };
+        let proxy_base = lan_base.clone().unwrap_or_else(|| local_proxy_base.clone());
         let curl_example = tr_string(
             format!(
                 "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-flash\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
@@ -2166,6 +2341,15 @@ impl AppRoot {
 
         let copy_base = proxy_base.clone();
         let copy_curl = curl_example.clone();
+        let local_hint = (lan_enabled && local_proxy_base != proxy_base).then(|| {
+            Label::new(tr_string(
+                format!("本机地址：{local_proxy_base}"),
+                format!("Local address: {local_proxy_base}"),
+            ))
+            .text_size(px(11.))
+            .text_color(p.muted_fg)
+            .into_any_element()
+        });
 
         let connect_card = v_flex()
             .gap_3()
@@ -2215,6 +2399,7 @@ impl AppRoot {
                             })),
                     ),
             )
+            .when_some(local_hint, |element, hint| element.child(hint))
             .child(
                     Label::new(tr(
                         "API Key 一栏填写在「密钥」页创建的虚拟密钥（vk_ 开头）。真实上游 key 只保存在 Vaultkey 里，客户端永远看不到。",
@@ -2277,6 +2462,137 @@ impl AppRoot {
                     .text_size(px(11.))
                     .text_color(p.muted_fg),
             );
+
+        let lan_switch = Switch::new("lan-access-switch")
+            .checked(lan_enabled)
+            .disabled(self.lan_busy)
+            .label(tr("允许局域网访问", "Allow LAN access"))
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.set_lan_access_async(*checked, cx);
+            }));
+        let mut lan_card = v_flex()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .w_full()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                Label::new(tr("局域网访问", "LAN access"))
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                Label::new(tr(
+                                    "允许同一局域网的手机或电脑使用代理；管理 API 始终只监听 127.0.0.1。",
+                                    "Let phones or computers on the same LAN use the proxy; the admin API always listens on 127.0.0.1 only.",
+                                ))
+                                .text_size(px(11.))
+                                .text_color(p.muted_fg),
+                            ),
+                    )
+                    .child(lan_switch),
+            )
+            .child(
+                Label::new(tr(
+                    "安全限制：仅接受本机、私有网段、链路本地与共享地址段（含 Tailscale）的连接，公网来源会被拒绝。LAN 模式为明文 HTTP，仅建议在可信的专用网络使用；跨公网请走 HTTPS 隧道或反向代理。",
+                    "Security: only loopback, private, link-local and shared address ranges (including Tailscale) are accepted; public peers are rejected. LAN mode uses plain HTTP and is intended for trusted private networks only — use an HTTPS tunnel or reverse proxy for remote access across the internet.",
+                ))
+                .text_size(px(11.))
+                .text_color(p.muted_fg),
+            );
+        if self.lan_busy {
+            lan_card = lan_card.child(
+                Label::new(tr(
+                    "正在重启后台代理以应用设置…",
+                    "Restarting the background proxy to apply changes…",
+                ))
+                .text_size(px(11.))
+                .text_color(p.warning),
+            );
+        }
+        if lan_enabled {
+            match lan_base.as_deref() {
+                Some(base) => {
+                    lan_card = lan_card.child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Label::new(tr("局域网地址", "LAN URL"))
+                                    .text_size(px(11.))
+                                    .text_color(p.muted_fg),
+                            )
+                            .child(
+                                Label::new(base.to_string())
+                                    .text_size(px(12.))
+                                    .font_family("Consolas")
+                                    .text_color(p.foreground),
+                            ),
+                    );
+                }
+                None => {
+                    lan_card = lan_card.child(
+                        Label::new(tr(
+                            "未能自动检测局域网 IP。请在命令行运行 ipconfig 查看本机 IPv4 地址，其他设备使用 http://<该 IP>:8787/v1。",
+                            "Could not detect a LAN IP automatically. Run ipconfig to find this machine's IPv4 address; other devices should use http://<that IP>:8787/v1.",
+                        ))
+                        .text_size(px(11.))
+                        .text_color(p.warning),
+                    );
+                }
+            }
+            #[cfg(windows)]
+            {
+                let firewall_busy = self.firewall_busy;
+                lan_card = lan_card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            Button::new("lan-firewall-allow")
+                                .small()
+                                .outline()
+                                .icon(IconName::ShieldCheck)
+                                .label(if firewall_busy {
+                                    tr(
+                                        "正在请求管理员授权…",
+                                        "Waiting for administrator approval…",
+                                    )
+                                } else {
+                                    tr(
+                                        "在 Windows 防火墙中放行",
+                                        "Allow through Windows Firewall",
+                                    )
+                                })
+                                .loading(firewall_busy)
+                                .disabled(firewall_busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.allow_firewall_async(cx)
+                                })),
+                        )
+                        .child(
+                            Label::new(tr(
+                                "仅专用网络、本地子网、当前程序与端口；会弹出管理员授权。",
+                                "Private networks, local subnet, this app and port only; an administrator prompt will appear.",
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.muted_fg),
+                        ),
+                );
+            }
+        }
 
         let protection_label = overview
             .as_ref()
@@ -2345,7 +2661,14 @@ impl AppRoot {
                     tr("未连接", "Not connected").to_string()
                 },
             ))
-            .child(status_row(tr("转发端口", "Proxy port"), self.config.proxy_url()))
+            .child(status_row(
+                tr("监听地址", "Listen address"),
+                self.config.proxy_listen_url(),
+            ))
+            .child(status_row(
+                tr("本机代理地址", "Local proxy URL"),
+                local_proxy_base.clone(),
+            ))
             .child(status_row(tr("管理 API", "Admin API"), self.config.admin_api_url()))
             .child(status_row(
                 tr("主密钥保护", "Master key protection"),
@@ -2384,6 +2707,7 @@ impl AppRoot {
             .gap_5()
             .child(header)
             .child(connect_card)
+            .child(lan_card)
             .child(status_card)
             .into_any_element()
     }

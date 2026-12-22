@@ -1,7 +1,8 @@
 //! Small, non-secret desktop preferences persisted next to the vault data.
 //!
-//! These only control local presentation (theme and language); they
-//! contain no credentials and never reach the proxy or admin API.
+//! These only control local presentation (theme, language) and the optional
+//! LAN-access toggle; they contain no credentials and never reach the proxy
+//! or admin API.
 
 use std::path::Path;
 
@@ -45,6 +46,9 @@ impl ThemePref {
 pub(crate) struct UiPrefs {
     pub(crate) theme: ThemePref,
     pub(crate) language: Language,
+    /// Whether the desktop app should start the proxy on `0.0.0.0` so other
+    /// devices on the local network can reach it. Defaults to off.
+    pub(crate) lan_access: bool,
 }
 
 impl UiPrefs {
@@ -93,12 +97,14 @@ mod tests {
         let prefs = UiPrefs {
             theme: ThemePref::Light,
             language: Language::En,
+            lan_access: true,
         };
         prefs.save(dir.path()).unwrap();
         assert_eq!(UiPrefs::load(dir.path()), prefs);
         assert_eq!(prefs.theme.toggled(), ThemePref::Dark);
         assert_eq!(ThemePref::Dark.toggled().mode(), ThemeMode::Light);
         assert_eq!(prefs.language.toggled(), Language::Zh);
+        assert!(prefs.lan_access);
 
         std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
         assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);

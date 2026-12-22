@@ -21,6 +21,7 @@
 - **用量可视化**：密钥页展示近 14 天 Token 柱状图与每个 key 的累计用量。
 - **自定义请求头**：在“附加请求头”里填 JSON，例如 OpenCode Go 的会话头 `{"x-opencode-session":"…"}`；测试连接与转发都会带上。
 - **桌面优先的进程模型**：GUI 自动拉起后台 `vaultkey serve`，关闭窗口后代理继续工作；在“接入与状态”页可手动停止后台；离线时可一键重新启动。
+- **局域网访问（默认关闭）**：「接入与状态」页一键开启，自动重启后台代理并把转发端口绑定到 `0.0.0.0`；页面会显示可复制的局域网 Base URL 与更新后的调用示例，重启后保留开关状态。管理 API 始终只监听 `127.0.0.1`；代理只接受本机 / 私网 / 链路本地 / 共享地址来源。Windows 下提供「在 Windows 防火墙中放行」按钮（管理员授权，仅专用网络、本地子网、当前程序与端口）。
 - **界面主题切换**：侧边栏底部一键在深色 / 浅色主题之间切换，所有 GPUI Kit 控件同步变色；选择保存在数据目录的 `ui-settings.json`，重启后保留（首次默认深色）。
 - **界面语言切换**：侧边栏底部一键切换简体中文 / English，覆盖主界面、表单、弹框、通知提示与客户端连接错误；选择与主题一起保存在 `ui-settings.json`，重启后保留（首次默认中文）。上游返回的原始错误体、服务端校验 / 连接测试详情等透传信息仍保留服务端原文（当前为中文）。
 - **审计**：虚拟 key 的 create / reveal（复制与查看）/ rotate / revoke 写入 `key_access_log`；上游 key 的 reveal 写入 `provider_access_log`。
@@ -61,6 +62,7 @@ cargo run
 3. 在服务卡片上点「测试连接」，看到绿色结果即表示 key 与网络可用。
 4. 打开「密钥」→「新建密钥」：选择上游、有效期和可选上限，点「创建并复制」。完整 key 已放入剪贴板，同时会弹出一次完整值；之后随时可以点列表里的「复制」或眼睛图标再次查看。
 5. 在「接入与状态」页复制 Base URL 和调用示例；把客户端的 Base URL 指向 `http://127.0.0.1:8787/v1`，API key 换成 `vk_…` 虚拟密钥。
+6. 需要让同一局域网的手机或电脑使用时，在「接入与状态」页开启「允许局域网访问」，Windows 下按提示点「在 Windows 防火墙中放行」并同意管理员授权，然后把 Base URL 换成页面显示的局域网地址。跨公网访问请自行配置 HTTPS 隧道或反向代理，不要直接做端口映射。
 
 最小调用示例：
 
@@ -92,7 +94,7 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 | `master.key` | Windows 上为 DPAPI 包裹后的主密钥 |
 | `admin.token` | 本地管理 API 令牌 |
 | `daemon.log` | GUI 拉起的后台代理日志 |
-| `ui-settings.json` | 界面主题与语言偏好（非敏感；缺失或损坏时使用默认值） |
+| `ui-settings.json` | 界面主题、语言与局域网访问开关（非敏感；缺失或损坏时使用默认值） |
 
 备份提示：只复制数据库到另一台机器并不能恢复上游 / 虚拟 key（主密钥不随数据库迁移）；丢失 Windows 账户或主密钥后上游 key 需要重新录入。
 
@@ -101,7 +103,7 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 - 仅 OpenAI 兼容的 Chat Completions（流式与非流式）和 `/models`；OpenAI Responses API、Anthropic Messages、Gemini 原生协议、Embeddings / 图片 / 音频不在这一版。
 - 一个虚拟 key 绑定一个上游；暂不支持多上游 fallback / 模型别名路由。
 - 不计算费用；不提供按模型拆分的历史报表。
-- 暂未实现设备绑定 / mTLS；危险场景请配合有效期、Token 上限、及时吊销与仅在本机使用。
+- 暂未内置 HTTPS / TLS 与设备绑定 / mTLS；LAN 模式是明文 HTTP，只适合可信的专用网络，跨公网请用 HTTPS 隧道或反向代理。
 - 「编辑密钥上限 / 轮换」目前只有后端 API（`POST /admin/keys/{id}/rotate`），界面第一版只提供创建、复制、查看、吊销。
 - 未做托盘图标、开机自启、安装包与自动更新。关闭窗口不会停止后台代理；需要停止时用「接入与状态」页的按钮（或管理 API `/admin/shutdown`）。
 - GUI 只在 Windows 上实际跑过；Linux / macOS 的无头守护进程路径可编译但未实测。
@@ -115,7 +117,7 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（8 项）覆盖：
+当前测试（11 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
@@ -124,6 +126,9 @@ cargo build
 - `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言偏好的保存与读取、默认值以及损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
 - `deepseek_uses_current_model_lineup`：DeepSeek 默认模型为 `deepseek-flash`，快捷模型列表为 `deepseek-flash`、`deepseek-v4-pro`。
+- `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
+- `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
+- `firewall_script_is_narrowly_scoped_and_escapes_quotes`：Windows 防火墙脚本限定程序 / 端口 / 专用网络 / LocalSubnet，且正确转义带单引号的路径。
 
 ### 界面截图
 
@@ -142,6 +147,10 @@ cargo build
 | 英文界面（浅色主题） |
 |---|
 | ![英文界面](docs/screenshots/language-en.png) |
+
+| 局域网访问（已开启） |
+|---|
+| ![局域网访问](docs/screenshots/lan-access.png) |
 
 | 吊销确认 | 接入与状态 |
 |---|---|
@@ -166,8 +175,9 @@ src/
     mod.rs        GPUI Kit 应用根视图、侧边栏、密钥 / 上游 / 接入页
     forms.rs      新建密钥与上游表单对话框
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
+    lan.rs        局域网 IP 探测与 Windows 防火墙放行助手
     i18n.rs       中英文文案选择（tr / tr_string）与当前界面语言
-    prefs.rs      界面偏好（主题、语言）的本地读写，不含任何密钥
+    prefs.rs      界面偏好（主题、语言、局域网开关）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
 build.rs          把 assets/vaultkey.ico 嵌入 Windows 可执行文件

@@ -246,6 +246,11 @@ fn health_ok(config: &AppConfig) -> bool {
     }
 }
 
+/// Non-blocking health probe used while switching the proxy bind address.
+pub fn daemon_healthy(config: &AppConfig) -> bool {
+    health_ok(config)
+}
+
 /// Make sure `vaultkey serve` is running; spawn it as a hidden child if not.
 /// The daemon outlives the GUI window so forwarding keeps working after close.
 pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
@@ -298,6 +303,8 @@ pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
         .arg(config.proxy_port.to_string())
         .arg("--admin-port")
         .arg(config.admin_port.to_string())
+        .arg("--proxy-bind")
+        .arg(config.proxy_bind.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
