@@ -2359,7 +2359,7 @@ impl AppRoot {
             .border_color(p.border)
             .w_full()
             .child(
-                Label::new(tr("1 · 代理地址", "1 · Proxy URL"))
+                Label::new(tr("1 · 接入地址", "1 · Connection"))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
             )
@@ -2409,7 +2409,7 @@ impl AppRoot {
                     .text_color(p.muted_fg),
             )
             .child(
-                Label::new(tr("2 · 调用示例", "2 · Example request"))
+                Label::new(tr("调用示例", "Example request"))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
             )
@@ -2488,7 +2488,7 @@ impl AppRoot {
                             .flex_1()
                             .min_w(px(0.))
                             .child(
-                                Label::new(tr("局域网访问", "LAN access"))
+                                Label::new(tr("2 · 局域网访问", "2 · LAN access"))
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
@@ -2522,35 +2522,15 @@ impl AppRoot {
             );
         }
         if lan_enabled {
-            match lan_base.as_deref() {
-                Some(base) => {
-                    lan_card = lan_card.child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Label::new(tr("局域网地址", "LAN URL"))
-                                    .text_size(px(11.))
-                                    .text_color(p.muted_fg),
-                            )
-                            .child(
-                                Label::new(base.to_string())
-                                    .text_size(px(12.))
-                                    .font_family("Consolas")
-                                    .text_color(p.foreground),
-                            ),
-                    );
-                }
-                None => {
-                    lan_card = lan_card.child(
-                        Label::new(tr(
-                            "未能自动检测局域网 IP。请在命令行运行 ipconfig 查看本机 IPv4 地址，其他设备使用 http://<该 IP>:8787/v1。",
-                            "Could not detect a LAN IP automatically. Run ipconfig to find this machine's IPv4 address; other devices should use http://<that IP>:8787/v1.",
-                        ))
-                        .text_size(px(11.))
-                        .text_color(p.warning),
-                    );
-                }
+            if lan_base.is_none() {
+                lan_card = lan_card.child(
+                    Label::new(tr(
+                        "未能自动检测局域网 IP。请在命令行运行 ipconfig 查看本机 IPv4 地址，其他设备使用 http://<该 IP>:8787/v1。",
+                        "Could not detect a LAN IP automatically. Run ipconfig to find this machine's IPv4 address; other devices should use http://<that IP>:8787/v1.",
+                    ))
+                    .text_size(px(11.))
+                    .text_color(p.warning),
+                );
             }
             #[cfg(windows)]
             {
@@ -2664,10 +2644,6 @@ impl AppRoot {
             .child(status_row(
                 tr("监听地址", "Listen address"),
                 self.config.proxy_listen_url(),
-            ))
-            .child(status_row(
-                tr("本机代理地址", "Local proxy URL"),
-                local_proxy_base.clone(),
             ))
             .child(status_row(tr("管理 API", "Admin API"), self.config.admin_api_url()))
             .child(status_row(
