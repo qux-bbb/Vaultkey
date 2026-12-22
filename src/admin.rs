@@ -37,7 +37,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/providers/{id}/test", post(test_provider_endpoint))
         .route("/admin/providers/{id}/reveal", post(reveal_provider_key))
         .route("/admin/keys", get(list_keys).post(create_key))
-        .route("/admin/keys/{id}", get(get_key))
+        .route("/admin/keys/{id}", get(get_key).patch(update_key))
         .route("/admin/keys/{id}/reveal", post(reveal_key))
         .route("/admin/keys/{id}/rotate", post(rotate_key))
         .route("/admin/keys/{id}/revoke", post(revoke_key))
@@ -223,6 +223,17 @@ async fn create_key(
 
 async fn get_key(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     match state.store.get_key_view(&id) {
+        Ok(key) => Json(key).into_response(),
+        Err(e) => store_error(e),
+    }
+}
+
+async fn update_key(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateKeyRequest>,
+) -> Response {
+    match state.store.update_key(&id, req) {
         Ok(key) => Json(key).into_response(),
         Err(e) => store_error(e),
     }

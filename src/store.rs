@@ -583,6 +583,63 @@ impl Store {
         Ok((self.get_key_view(&id)?, token))
     }
 
+    /// Update editable metadata and limits while keeping the secret, provider
+    /// binding and all usage counters intact. Saving an expiry clears the
+    /// first-use activation deadline; leaving it empty makes the key permanent.
+    pub fn update_key(&self, id: &str, req: UpdateKeyRequest) -> Result<KeyView, StoreError> {
+        let name = clean_name(&req.name, "密钥名称")?;
+        let now = now_secs();
+        for (label, value) in [
+            ("Token 上限", req.max_tokens_total),
+            ("每分钟请求上限", req.max_requests_per_min),
+        ] {
+            if let Some(v) = value
+                && v <= 0
+            {
+                return Err(StoreError::Validation(format!("{label}必须大于 0")));
+            }
+        }
+        if let Some(exp) = req.expires_at
+            && exp <= now
+        {
+            return Err(StoreError::Validation("到期时间必须晚于当前时间".into()));
+        }
+        {
+            let conn = self.lock();
+            let revoked_at: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT revoked_at FROM virtual_key WHERE id=?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match revoked_at {
+                None => return Err(StoreError::NotFound("虚拟密钥".into())),
+                Some(Some(_)) => {
+                    return Err(StoreError::Conflict("已吊销的密钥不能编辑".into()));
+                }
+                Some(None) => {}
+            }
+            let temporary = req.expires_at.is_some();
+            conn.execute(
+                "UPDATE virtual_key
+                 SET name=?2, temporary=?3, expires_at=?4, activation_window_seconds=NULL,
+                     max_tokens_total=?5, max_requests_per_min=?6
+                 WHERE id=?1",
+                params![
+                    id,
+                    name,
+                    temporary as i64,
+                    req.expires_at,
+                    req.max_tokens_total,
+                    req.max_requests_per_min
+                ],
+            )?;
+            audit_conn(&conn, id, "update", "gui", now)?;
+        }
+        self.get_key_view(id)
+    }
+
     /// Decrypt a virtual key for display/copy and record the access in the audit log.
     pub fn reveal_key(&self, master: &MasterKey, id: &str) -> Result<String, StoreError> {
         let cipher: Vec<u8> = {

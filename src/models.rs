@@ -142,6 +142,18 @@ pub struct CreateKeyRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateKeyRequest {
+    pub name: String,
+    /// `None` removes the expiry and clears any first-use activation deadline.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub max_tokens_total: Option<i64>,
+    #[serde(default)]
+    pub max_requests_per_min: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateKeyResponse {
     pub key: KeyView,
     /// The full virtual key. Also retrievable later via `reveal`.

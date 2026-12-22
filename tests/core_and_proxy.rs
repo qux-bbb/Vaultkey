@@ -178,6 +178,19 @@ fn crypto_store_and_key_lifecycle() {
     assert_eq!(revoked.status, "revoked");
     assert!(revoked.revoked_at.is_some());
     assert!(store.rotate_key(&master, &key.id).is_err());
+    assert!(
+        store
+            .update_key(
+                &key.id,
+                UpdateKeyRequest {
+                    name: "不能编辑".into(),
+                    expires_at: None,
+                    max_tokens_total: None,
+                    max_requests_per_min: None,
+                }
+            )
+            .is_err()
+    );
 
     // Rotating an active key invalidates the old token immediately.
     let (key2, secret2) = store
@@ -187,20 +200,82 @@ fn crypto_store_and_key_lifecycle() {
                 name: "rotate-me".into(),
                 provider_id: provider.id.clone(),
                 expires_at: Some(now + 3600),
-                activation_window_seconds: None,
+                activation_window_seconds: Some(3600),
                 max_tokens_total: None,
                 max_requests_per_min: None,
                 temporary: false,
             },
         )
         .unwrap();
-    assert_eq!(key2.limits.activation_window_seconds, None);
+    assert_eq!(key2.limits.activation_window_seconds, Some(3600));
     assert_eq!(key2.expires_at, Some(now + 3600));
     let (rotated, secret2_new) = store.rotate_key(&master, &key2.id).unwrap();
     assert_ne!(secret2_new, secret2);
     assert_eq!(store.reveal_key(&master, &key2.id).unwrap(), secret2_new);
     assert_eq!(rotated.id, key2.id);
     assert_eq!(rotated.status, "active");
+
+    // Editing metadata/limits keeps the secret and usage intact; clearing the
+    // expiry makes the key permanent and removes the first-use window.
+    let edited = store
+        .update_key(
+            &key2.id,
+            UpdateKeyRequest {
+                name: " 改名后的 key ".into(),
+                expires_at: Some(now + 7200),
+                max_tokens_total: Some(500),
+                max_requests_per_min: Some(9),
+            },
+        )
+        .unwrap();
+    assert_eq!(edited.name, "改名后的 key");
+    assert_eq!(edited.expires_at, Some(now + 7200));
+    assert!(edited.temporary);
+    assert_eq!(edited.limits.activation_window_seconds, None);
+    assert_eq!(edited.limits.max_tokens_total, Some(500));
+    assert_eq!(edited.limits.max_requests_per_min, Some(9));
+    assert_eq!(
+        store.reveal_key(&master, &key2.id).unwrap(),
+        secret2_new,
+        "editing must not rotate the secret"
+    );
+    let cleared = store
+        .update_key(
+            &key2.id,
+            UpdateKeyRequest {
+                name: "永久 key".into(),
+                expires_at: None,
+                max_tokens_total: None,
+                max_requests_per_min: Some(3),
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.expires_at, None);
+    assert!(!cleared.temporary);
+    assert_eq!(cleared.limits.max_tokens_total, None);
+    assert_eq!(cleared.limits.max_requests_per_min, Some(3));
+    for invalid in [
+        UpdateKeyRequest {
+            name: "bad".into(),
+            expires_at: None,
+            max_tokens_total: Some(0),
+            max_requests_per_min: None,
+        },
+        UpdateKeyRequest {
+            name: "bad".into(),
+            expires_at: Some(now - 1),
+            max_tokens_total: None,
+            max_requests_per_min: None,
+        },
+        UpdateKeyRequest {
+            name: "   ".into(),
+            expires_at: None,
+            max_tokens_total: None,
+            max_requests_per_min: None,
+        },
+    ] {
+        assert!(store.update_key(&key2.id, invalid).is_err());
+    }
 
     // Pure lifecycle derivation.
     assert_eq!(
@@ -445,6 +520,22 @@ async fn admin_post_empty(
     client
         .post(format!("{admin}{path}"))
         .header("x-vaultkey-admin-token", token)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn admin_patch(
+    client: &reqwest::Client,
+    admin: &str,
+    token: &str,
+    path: &str,
+    body: &Value,
+) -> reqwest::Response {
+    client
+        .patch(format!("{admin}{path}"))
+        .header("x-vaultkey-admin-token", token)
+        .json(body)
         .send()
         .await
         .unwrap()
@@ -743,6 +834,106 @@ async fn proxy_end_to_end_with_mock_upstream() {
         .unwrap();
     assert_eq!(list[0].status, "exhausted");
 
+    // --- key edit: raising the budget revives the key without changing its secret ---
+    let edited: KeyView = admin_patch(
+        &client,
+        &admin,
+        &token,
+        &format!("/keys/{}", key_a.id),
+        &json!({
+            "name": " 已编辑的预算 key ",
+            "expires_at": null,
+            "max_tokens_total": 1000,
+            "max_requests_per_min": 9
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(edited.name, "已编辑的预算 key");
+    assert_eq!(edited.status, "active");
+    assert_eq!(edited.expires_at, None);
+    assert!(!edited.temporary);
+    assert_eq!(edited.usage.total_tokens, 39);
+    assert_eq!(edited.limits.max_tokens_total, Some(1000));
+    assert_eq!(edited.limits.max_requests_per_min, Some(9));
+    assert_eq!(edited.limits.activation_window_seconds, None);
+    let response = proxy_post(
+        &client,
+        &proxy,
+        &secret_a,
+        &json!({"model": "mock-model", "messages": [{"role": "user", "content": "after edit"}]}),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "the existing secret keeps working");
+    let edited: KeyView = admin_get(&client, &admin, &token, &format!("/keys/{}", key_a.id))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(edited.usage.total_tokens, 54);
+    for body in [
+        json!({"name": "bad", "max_tokens_total": 0}),
+        json!({"name": "bad", "max_requests_per_min": 0}),
+        json!({"name": "bad", "expires_at": now_secs() - 1}),
+        json!({"name": "   "}),
+    ] {
+        let response = admin_patch(
+            &client,
+            &admin,
+            &token,
+            &format!("/keys/{}", key_a.id),
+            &body,
+        )
+        .await;
+        assert_eq!(response.status(), 400, "invalid edit: {body}");
+    }
+
+    // --- admin rotate: returns the new secret, invalidates the old one, keeps usage ---
+    let rotated: RotateKeyResponse = admin_post_empty(
+        &client,
+        &admin,
+        &token,
+        &format!("/keys/{}/rotate", key_a.id),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_ne!(rotated.secret, secret_a);
+    assert_eq!(rotated.key.id, key_a.id);
+    assert_eq!(rotated.key.name, "已编辑的预算 key");
+    assert_eq!(rotated.key.usage.total_tokens, 54);
+    let old = proxy_post(
+        &client,
+        &proxy,
+        &secret_a,
+        &json!({"model": "mock-model", "messages": []}),
+    )
+    .await;
+    assert_eq!(old.status(), 401);
+    assert_eq!(error_code(old).await, "invalid_api_key");
+    let new = client
+        .get(format!("{proxy}/models"))
+        .header("authorization", format!("Bearer {}", rotated.secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new.status(), 200);
+    let edited_audit: Vec<AuditEntry> = admin_get(
+        &client,
+        &admin,
+        &token,
+        &format!("/audit?key_id={}", key_a.id),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(edited_audit.iter().any(|entry| entry.action == "update"));
+    assert!(edited_audit.iter().any(|entry| entry.action == "rotate"));
+
     // --- key B: no limits; models passthrough, upstream errors, missing usage ---
     let created_b: CreateKeyResponse = admin_post(
         &client,
@@ -872,6 +1063,15 @@ async fn proxy_end_to_end_with_mock_upstream() {
     .await
     .unwrap();
     assert_eq!(revoked.status, "revoked");
+    let edit_revoked = admin_patch(
+        &client,
+        &admin,
+        &token,
+        &format!("/keys/{}", created_b.key.id),
+        &json!({"name": "已吊销的 key", "expires_at": null}),
+    )
+    .await;
+    assert_eq!(edit_revoked.status(), 409);
     let response = proxy_post(
         &client,
         &proxy,
