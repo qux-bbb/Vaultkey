@@ -1,0 +1,58 @@
+[package]
+name = "vaultkey"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "Vaultkey — 本地 AI API key 保险库与网关"
+publish = false
+
+[lib]
+name = "vaultkey"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vaultkey"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { version = "1.1.0", features = ["assets"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "gzip", "rustls-tls"] }
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+base64 = "0.22"
+hex = "0.4"
+getrandom = "0.2"
+bytes = "1"
+futures-util = "0.3"
+async-stream = "0.3"
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev.package.gpui-base]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3

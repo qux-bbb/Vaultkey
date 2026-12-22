@@ -1,0 +1,796 @@
+//! Dialog forms for creating virtual keys and configuring upstream providers.
+//! Built entirely from GPUI Kit controls (Input, Button, Switch, Label, Icon).
+
+use std::collections::BTreeMap;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Disableable as _, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputContentType, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::notification::NotificationType;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    Icon, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+};
+use gpui_kit::prelude::*;
+use gpui_kit::{ClipboardItem, Entity, Window, div, px};
+
+use serde_json::Value;
+use vaultkey::config::AppConfig;
+use vaultkey::models::{
+    CreateKeyRequest, CreateProviderRequest, ProviderView, UpdateProviderRequest,
+};
+use vaultkey::util::now_secs;
+
+use super::client::api_client;
+use super::{AppRoot, Palette, open_secret_dialog, palette, toast};
+
+fn labeled(p: Palette, label: &'static str, control: impl IntoElement) -> impl IntoElement {
+    v_flex()
+        .id(format!("form-field-{label}"))
+        .gap_1()
+        .w_full()
+        .child(Label::new(label).text_size(px(12.)).text_color(p.muted_fg))
+        .child(control)
+}
+
+fn error_box(p: Palette, message: &str) -> impl IntoElement {
+    h_flex()
+        .items_start()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(p.danger)
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .text_color(p.danger)
+                .size(px(14.)),
+        )
+        .child(
+            div().flex_1().child(
+                Label::new(message.to_string())
+                    .text_size(px(12.))
+                    .text_color(p.danger),
+            ),
+        )
+}
+
+fn hint(p: Palette, text: impl Into<String>) -> impl IntoElement {
+    let text = text.into();
+    Label::new(text.clone())
+        .id(format!("form-hint-{text}"))
+        .text_size(px(11.))
+        .text_color(p.muted_fg)
+}
+
+// ---------------------------------------------------------------------------
+// Virtual key creation form
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpiryPreset {
+    Hours24,
+    Days7,
+    Days30,
+    Never,
+}
+
+impl ExpiryPreset {
+    const ALL: [ExpiryPreset; 4] = [
+        ExpiryPreset::Hours24,
+        ExpiryPreset::Days7,
+        ExpiryPreset::Days30,
+        ExpiryPreset::Never,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            ExpiryPreset::Hours24 => "24 小时",
+            ExpiryPreset::Days7 => "7 天",
+            ExpiryPreset::Days30 => "30 天",
+            ExpiryPreset::Never => "永不过期",
+        }
+    }
+
+    fn duration(self) -> Option<i64> {
+        match self {
+            ExpiryPreset::Hours24 => Some(24 * 3600),
+            ExpiryPreset::Days7 => Some(7 * 24 * 3600),
+            ExpiryPreset::Days30 => Some(30 * 24 * 3600),
+            ExpiryPreset::Never => None,
+        }
+    }
+
+    fn expires_at(self, now: i64) -> Option<i64> {
+        self.duration().map(|seconds| now + seconds)
+    }
+
+    /// A 24-hour key is the "危险场景" preset: it must be used within an hour.
+    fn activation_window(self) -> Option<i64> {
+        match self {
+            ExpiryPreset::Hours24 => Some(3600),
+            _ => None,
+        }
+    }
+
+    fn temporary(self) -> bool {
+        self != ExpiryPreset::Never
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            ExpiryPreset::Hours24 => "临时密钥：24 小时后自动失效，且需在创建后 1 小时内首次使用。",
+            ExpiryPreset::Days7 => "7 天后自动失效。",
+            ExpiryPreset::Days30 => "30 天后自动失效。",
+            ExpiryPreset::Never => "不会自动过期；仍可随时手动吊销。",
+        }
+    }
+}
+
+pub(super) struct KeyForm {
+    root: Entity<AppRoot>,
+    providers: Vec<ProviderView>,
+    selected_provider: Option<String>,
+    name: Entity<InputState>,
+    max_tokens: Entity<InputState>,
+    max_rpm: Entity<InputState>,
+    expiry_preset: ExpiryPreset,
+    error: Option<String>,
+    submitting: bool,
+}
+
+impl KeyForm {
+    pub(super) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        root: Entity<AppRoot>,
+        providers: Vec<ProviderView>,
+    ) -> Self {
+        let name = cx
+            .new(|cx| InputState::new(window, cx).placeholder("名称，例如：ci-runner / 临时演示"));
+        let max_tokens = cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限"));
+        let max_rpm = cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限"));
+        let selected_provider = providers.first().map(|p| p.id.clone());
+        Self {
+            root,
+            providers,
+            selected_provider,
+            name,
+            max_tokens,
+            max_rpm,
+            expiry_preset: ExpiryPreset::Never,
+            error: None,
+            submitting: false,
+        }
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting {
+            return;
+        }
+        let name = self.name.read(cx).value().trim().to_string();
+        let Some(provider_id) = self.selected_provider.clone() else {
+            self.error = Some("请选择这个密钥要使用的上游服务".into());
+            cx.notify();
+            return;
+        };
+        if name.is_empty() {
+            self.error = Some("请填写密钥名称".into());
+            cx.notify();
+            return;
+        }
+        let parse_limit = |raw: String, label: &str| -> Result<Option<i64>, String> {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            match raw.parse::<i64>() {
+                Ok(value) if value > 0 => Ok(Some(value)),
+                _ => Err(format!("{label}需要是正整数，留空表示不限")),
+            }
+        };
+        let max_tokens =
+            match parse_limit(self.max_tokens.read(cx).value().to_string(), "Token 上限") {
+                Ok(value) => value,
+                Err(message) => {
+                    self.error = Some(message);
+                    cx.notify();
+                    return;
+                }
+            };
+        let max_rpm = match parse_limit(self.max_rpm.read(cx).value().to_string(), "每分钟请求上限")
+        {
+            Ok(value) => value,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+
+        let now = now_secs();
+        let preset = self.expiry_preset;
+        let request = CreateKeyRequest {
+            name,
+            provider_id,
+            expires_at: preset.expires_at(now),
+            activation_window_seconds: preset.activation_window(),
+            max_tokens_total: max_tokens,
+            max_requests_per_min: max_rpm,
+            temporary: preset.temporary(),
+        };
+
+        let config = self.root.read(cx).config.clone();
+        self.error = None;
+        self.submitting = true;
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let client = api_client(&config)?;
+            client.create_key(&request)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.submitting = false;
+                match result {
+                    Ok(response) => {
+                        let secret = response.secret.clone();
+                        cx.write_to_clipboard(ClipboardItem::new_string(secret.clone()));
+                        window.close_dialog(cx);
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            "虚拟密钥已创建并复制到剪贴板",
+                            cx,
+                        );
+                        let root = this.root.clone();
+                        let key_name = response.key.name.clone();
+                        root.update(cx, |root, cx| root.refresh(cx));
+                        open_secret_dialog(
+                            window,
+                            cx,
+                            secret,
+                            format!("虚拟密钥已创建 · {key_name}"),
+                            "完整密钥已复制到剪贴板。关闭后仍可在「密钥」页随时再次复制。"
+                                .to_string(),
+                        );
+                    }
+                    Err(message) => {
+                        this.error = Some(message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for KeyForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let selected_provider = self.selected_provider.clone();
+
+        let provider_buttons = self
+            .providers
+            .iter()
+            .map(|provider| {
+                let is_selected = selected_provider.as_deref() == Some(provider.id.as_str());
+                let id = provider.id.clone();
+                let button = Button::new(format!("key-provider-{}", provider.id))
+                    .small()
+                    .label(provider.name.clone());
+                let button = if is_selected {
+                    button.primary()
+                } else {
+                    button.outline()
+                };
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_provider = Some(id.clone());
+                    cx.notify();
+                }))
+            })
+            .collect::<Vec<_>>();
+
+        let expiry_buttons = ExpiryPreset::ALL
+            .iter()
+            .map(|preset| {
+                let preset = *preset;
+                let is_selected = self.expiry_preset == preset;
+                let button = Button::new(format!("key-expiry-{:?}", preset))
+                    .small()
+                    .label(preset.label());
+                let button = if is_selected {
+                    button.primary()
+                } else {
+                    button.outline()
+                };
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.expiry_preset = preset;
+                    cx.notify();
+                }))
+            })
+            .collect::<Vec<_>>();
+
+        v_flex()
+            .gap_4()
+            .w_full()
+            .child(labeled(p, "名称", Input::new(&self.name)))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Label::new("上游服务")
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .child(h_flex().gap_2().flex_wrap().children(provider_buttons)),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Label::new("有效期")
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .child(h_flex().gap_2().flex_wrap().children(expiry_buttons))
+                    .child(hint(p, self.expiry_preset.hint())),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .w_full()
+                    .items_start()
+                    .child(div().flex_1().min_w(px(0.)).child(labeled(
+                        p,
+                        "Token 上限（可选）",
+                        Input::new(&self.max_tokens),
+                    )))
+                    .child(div().flex_1().min_w(px(0.)).child(labeled(
+                        p,
+                        "每分钟请求上限（可选）",
+                        Input::new(&self.max_rpm),
+                    ))),
+            )
+            .child(hint(
+                p,
+                "Token 上限按上游返回的 usage 事后累计；多个并发请求可能让实际用量略微超过上限。",
+            ))
+            .when_some(self.error.clone(), |element, message: String| {
+                element.child(error_box(p, message.as_str()))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("key-form-cancel")
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("key-form-submit")
+                            .primary()
+                            .label(if self.submitting {
+                                "创建中…"
+                            } else {
+                                "创建并复制"
+                            })
+                            .loading(self.submitting)
+                            .disabled(self.submitting)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Provider create / edit form
+// ---------------------------------------------------------------------------
+
+fn default_base(kind: &str) -> &'static str {
+    match kind {
+        "deepseek" => "https://api.deepseek.com/v1",
+        _ => "",
+    }
+}
+
+fn default_model(kind: &str) -> &'static str {
+    match kind {
+        "deepseek" => "deepseek-chat",
+        _ => "",
+    }
+}
+
+fn base_placeholder(kind: &str) -> &'static str {
+    match kind {
+        "deepseek" => "https://api.deepseek.com/v1",
+        "opencode_go" => "OpenCode Go 的 OpenAI 兼容 Base URL（以 /v1 结尾）",
+        _ => "https://api.openai.com/v1",
+    }
+}
+
+fn headers_placeholder(kind: &str) -> &'static str {
+    match kind {
+        "opencode_go" => "{\"x-opencode-session\":\"…\"}（JSON，可选）",
+        _ => "{\"X-Custom-Header\":\"value\"}（JSON，可选）",
+    }
+}
+
+enum SaveProvider {
+    Create(CreateProviderRequest),
+    Update(String, UpdateProviderRequest),
+}
+
+pub(super) struct ProviderForm {
+    root: Entity<AppRoot>,
+    config: AppConfig,
+    editing_id: Option<String>,
+    name: Entity<InputState>,
+    kind: String,
+    base_url: Entity<InputState>,
+    api_key: Entity<InputState>,
+    default_model: Entity<InputState>,
+    extra_headers: Entity<InputState>,
+    enabled: bool,
+    inject_stream_usage: bool,
+    error: Option<String>,
+    submitting: bool,
+}
+
+impl ProviderForm {
+    pub(super) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        root: Entity<AppRoot>,
+        config: AppConfig,
+        existing: Option<ProviderView>,
+    ) -> Self {
+        let editing_id = existing.as_ref().map(|p| p.id.clone());
+        let is_edit = existing.is_some();
+        let kind = existing
+            .as_ref()
+            .map(|p| p.kind.clone())
+            .unwrap_or_else(|| "deepseek".to_string());
+        let name_value = existing
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let base_value = existing
+            .as_ref()
+            .map(|p| p.base_url.clone())
+            .unwrap_or_else(|| default_base(&kind).to_string());
+        let model_value = existing
+            .as_ref()
+            .and_then(|p| p.default_model.clone())
+            .unwrap_or_else(|| default_model(&kind).to_string());
+        let headers_value = existing
+            .as_ref()
+            .filter(|p| !p.extra_headers.is_empty())
+            .map(|p| serde_json::to_string(&p.extra_headers).unwrap_or_default())
+            .unwrap_or_default();
+        let enabled = existing.as_ref().map(|p| p.enabled).unwrap_or(true);
+        let inject_stream_usage = existing
+            .as_ref()
+            .map(|p| p.inject_stream_usage)
+            .unwrap_or(true);
+
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("例如：DeepSeek 主账号")
+                .default_value(name_value)
+        });
+        let base_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(base_placeholder(&kind))
+                .default_value(base_value)
+        });
+        let api_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(if is_edit {
+                    "留空表示不更换 API key"
+                } else {
+                    "粘贴上游 API key（sk-…）"
+                })
+        });
+        let default_model = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("用于测试连接 / 说明，例如 deepseek-chat")
+                .default_value(model_value)
+        });
+        let extra_headers = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(headers_placeholder(&kind))
+                .default_value(headers_value)
+        });
+
+        Self {
+            root,
+            config,
+            editing_id,
+            name,
+            kind,
+            base_url,
+            api_key,
+            default_model,
+            extra_headers,
+            enabled,
+            inject_stream_usage,
+            error: None,
+            submitting: false,
+        }
+    }
+
+    fn select_kind(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == kind {
+            return;
+        }
+        if self.editing_id.is_none() {
+            let old_base = default_base(&self.kind);
+            let current_base = self.base_url.read(cx).value().trim().to_string();
+            if current_base.is_empty() || current_base == old_base {
+                let next = default_base(kind);
+                self.base_url
+                    .update(cx, |state, cx| state.set_value(next, window, cx));
+            }
+            let old_model = default_model(&self.kind);
+            let current_model = self.default_model.read(cx).value().trim().to_string();
+            if current_model.is_empty() || current_model == old_model {
+                let next = default_model(kind);
+                self.default_model
+                    .update(cx, |state, cx| state.set_value(next, window, cx));
+            }
+            let mut headers = self.extra_headers.read(cx).value().trim().to_string();
+            if headers.is_empty() || headers == headers_placeholder(&self.kind) {
+                headers = String::new();
+                self.extra_headers
+                    .update(cx, |state, cx| state.set_value(headers, window, cx));
+            }
+        }
+        self.kind = kind.to_string();
+        self.error = None;
+        cx.notify();
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting {
+            return;
+        }
+        let name = self.name.read(cx).value().trim().to_string();
+        let base_url = self.base_url.read(cx).value().trim().to_string();
+        let api_key = self.api_key.read(cx).value().trim().to_string();
+        let default_model_text = self.default_model.read(cx).value().trim().to_string();
+        let extra_raw = self.extra_headers.read(cx).value().trim().to_string();
+        let kind = self.kind.clone();
+
+        if name.is_empty() {
+            self.error = Some("请填写服务名称".into());
+            cx.notify();
+            return;
+        }
+        if base_url.is_empty() {
+            self.error = Some("请填写 Base URL".into());
+            cx.notify();
+            return;
+        }
+        if self.editing_id.is_none() && api_key.is_empty() {
+            self.error = Some("请粘贴上游 API key".into());
+            cx.notify();
+            return;
+        }
+        let extra_headers: BTreeMap<String, String> = if extra_raw.is_empty() {
+            BTreeMap::new()
+        } else {
+            match serde_json::from_str::<Value>(&extra_raw) {
+                Ok(Value::Object(map)) => {
+                    let mut out = BTreeMap::new();
+                    for (key, value) in map {
+                        match value {
+                            Value::String(text) => {
+                                out.insert(key, text);
+                            }
+                            _ => {
+                                self.error =
+                                    Some("附加请求头必须是 JSON 对象，且每个值都是字符串".into());
+                                cx.notify();
+                                return;
+                            }
+                        }
+                    }
+                    out
+                }
+                _ => {
+                    self.error = Some(
+                        "附加请求头需要是 JSON 对象，例如 {\"x-opencode-session\":\"…\"}".into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+
+        let save = if let Some(id) = self.editing_id.clone() {
+            SaveProvider::Update(
+                id,
+                UpdateProviderRequest {
+                    name: Some(name),
+                    kind: Some(kind),
+                    base_url: Some(base_url),
+                    api_key: if api_key.is_empty() {
+                        None
+                    } else {
+                        Some(api_key)
+                    },
+                    default_model: Some(default_model_text),
+                    extra_headers: Some(extra_headers),
+                    enabled: Some(self.enabled),
+                    inject_stream_usage: Some(self.inject_stream_usage),
+                },
+            )
+        } else {
+            SaveProvider::Create(CreateProviderRequest {
+                name,
+                kind,
+                base_url,
+                api_key,
+                default_model: if default_model_text.is_empty() {
+                    None
+                } else {
+                    Some(default_model_text)
+                },
+                extra_headers,
+                enabled: Some(self.enabled),
+                inject_stream_usage: Some(self.inject_stream_usage),
+            })
+        };
+
+        let config = self.config.clone();
+        self.error = None;
+        self.submitting = true;
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let client = api_client(&config)?;
+            match save {
+                SaveProvider::Create(request) => client.create_provider(&request),
+                SaveProvider::Update(id, request) => client.update_provider(&id, &request),
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.submitting = false;
+                match result {
+                    Ok(provider) => {
+                        window.close_dialog(cx);
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            format!("已保存上游服务「{}」", provider.name),
+                            cx,
+                        );
+                        let root = this.root.clone();
+                        root.update(cx, |root, cx| root.refresh(cx));
+                    }
+                    Err(message) => {
+                        this.error = Some(message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ProviderForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let kind_buttons = vaultkey::models::PROVIDER_KINDS
+            .iter()
+            .map(|kind| {
+                let kind: &'static str = kind;
+                let selected = self.kind == kind;
+                let button = Button::new(format!("provider-kind-{kind}"))
+                    .small()
+                    .label(vaultkey::models::provider_kind_label(kind));
+                let button = if selected {
+                    button.primary()
+                } else {
+                    button.outline()
+                };
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_kind(kind, window, cx);
+                }))
+            })
+            .collect::<Vec<_>>();
+
+        let editing = self.editing_id.is_some();
+        let api_key_input = Input::new(&self.api_key)
+            .mask_toggle()
+            .content_type(InputContentType::Password);
+
+        v_flex()
+            .gap_4()
+            .w_full()
+            .child(labeled(p, "服务名称", Input::new(&self.name)))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Label::new("类型")
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .child(h_flex().gap_2().flex_wrap().children(kind_buttons)),
+            )
+            .child(labeled(p, "Base URL", Input::new(&self.base_url)))
+            .child(labeled(
+                p,
+                if editing { "API key（可选：留空保持不变）" } else { "API key" },
+                api_key_input,
+            ))
+            .child(labeled(
+                p,
+                "默认模型（可选，/models 不可用时的连接测试用）",
+                Input::new(&self.default_model),
+            ))
+            .child(labeled(p, "附加请求头", Input::new(&self.extra_headers)))
+            .child(
+                h_flex()
+                    .gap_6()
+                    .items_center()
+                    .child(
+                        Switch::new("provider-enabled")
+                            .checked(self.enabled)
+                            .label("启用该上游")
+                            .on_change(cx.listener(|this, checked, _, cx| {
+                                this.enabled = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Switch::new("provider-stream-usage")
+                            .checked(self.inject_stream_usage)
+                            .label("流式自动请求 usage")
+                            .on_change(cx.listener(|this, checked, _, cx| {
+                                this.inject_stream_usage = *checked;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(hint(
+                p,
+                "流式自动请求 usage 会在 stream=true 的请求中注入 stream_options.include_usage=true；若上游拒绝该字段，可关闭它，缺失的用量会被单独标记。",
+            ))
+            .when_some(self.error.clone(), |element, message: String| {
+                element.child(error_box(p, message.as_str()))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("provider-form-cancel")
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("provider-form-submit")
+                            .primary()
+                            .label(if self.submitting { "保存中…" } else { "保存" })
+                            .loading(self.submitting)
+                            .disabled(self.submitting)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
+}
