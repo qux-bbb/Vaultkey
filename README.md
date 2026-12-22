@@ -9,6 +9,7 @@
 ## 这一版能做什么
 
 - **图形化管理上游服务**：添加 / 编辑 / 删除 / 启停 DeepSeek、通用 OpenAI 兼容上游以及 OpenCode Go 类型；上游 API key 只显示尾号。
+- **DeepSeek 当前模型快捷选择**：DeepSeek 类型默认填入 `deepseek-flash`，并在默认模型输入框下方提供 `deepseek-flash` / `deepseek-v4-pro` 两个快捷按钮（仍可手动填写其他兼容模型）。
 - **测试连接**：优先 `GET {base_url}/models`，不可用时用默认模型发一条 `max_tokens=1` 的最小 Chat 请求；成功与失败结果（状态、耗时、原始错误体）直接显示在界面里。
 - **查看上游密钥**：配置后可随时点服务卡片上的「查看密钥」再次查看并复制真实 API key；每次查看都会记入 `provider_access_log`。
 - **虚拟 key**：创建、随时**再次复制**、查看完整值、一键吊销；有效期支持 `24 小时 / 7 天 / 30 天 / 自定义本地日期时间 / 永不过期`，另有 Token 总量上限、每分钟请求上限。
@@ -53,7 +54,7 @@ cargo run
 
 ### 在界面里完成第一次接入
 
-1. 打开「上游服务」→「添加上游服务」，填写名称、类型、Base URL、API key；Base URL 要带到版本前缀，例如 DeepSeek：`https://api.deepseek.com/v1`。
+1. 打开「上游服务」→「添加上游服务」，填写名称、类型、Base URL、API key；Base URL 要带到版本前缀，例如 DeepSeek：`https://api.deepseek.com/v1`。DeepSeek 当前可选模型为 `deepseek-flash`、`deepseek-v4-pro`：默认模型会自动填入 `deepseek-flash`，也可以点下方的快捷模型按钮切换，或手动输入其他兼容模型名。
 2. 需要透传自定义请求头时，在「附加请求头」填入 JSON 对象，然后保存。
 3. 在服务卡片上点「测试连接」，看到绿色结果即表示 key 与网络可用。
 4. 打开「密钥」→「新建密钥」：选择上游、有效期和可选上限，点「创建并复制」。完整 key 已放入剪贴板，同时会弹出一次完整值；之后随时可以点列表里的「复制」或眼睛图标再次查看。
@@ -65,7 +66,7 @@ cargo run
 curl.exe http://127.0.0.1:8787/v1/chat/completions `
   -H "Authorization: Bearer vk_…" `
   -H "Content-Type: application/json" `
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"你好"}]}'
 ```
 
 ## 安全模型与边界
@@ -111,7 +112,7 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（7 项）覆盖：
+当前测试（8 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
@@ -119,12 +120,17 @@ cargo build
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
 - `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言偏好的保存与读取、默认值以及损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
+- `deepseek_uses_current_model_lineup`：DeepSeek 默认模型为 `deepseek-flash`，快捷模型列表为 `deepseek-flash`、`deepseek-v4-pro`。
 
 ### 界面截图
 
 | 添加上游并测试连接 | 新建密钥（自定义过期时间） |
 |---|---|
 | ![上游测试](docs/screenshots/providers-test.png) | ![自定义过期时间](docs/screenshots/custom-expiry.png) |
+
+| DeepSeek 模型快捷选择（默认 `deepseek-flash`） |
+|---|
+| ![DeepSeek 模型](docs/screenshots/deepseek-models.png) |
 
 | 浅色主题 |
 |---|

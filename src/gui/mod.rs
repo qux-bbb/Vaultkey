@@ -2141,10 +2141,10 @@ impl AppRoot {
         let proxy_base = format!("{}/v1", self.config.proxy_url());
         let curl_example = tr_string(
             format!(
-                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-chat\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
+                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-flash\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
             ),
             format!(
-                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-chat\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}'"
+                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-flash\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}'"
             ),
         );
 

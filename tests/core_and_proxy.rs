@@ -69,7 +69,7 @@ fn crypto_store_and_key_lifecycle() {
                 kind: "deepseek".into(),
                 base_url: " https://api.deepseek.com/v1/ ".into(),
                 api_key: upstream_key.into(),
-                default_model: Some("deepseek-chat".into()),
+                default_model: Some("deepseek-flash".into()),
                 extra_headers: BTreeMap::new(),
                 enabled: None,
                 inject_stream_usage: None,
@@ -149,7 +149,7 @@ fn crypto_store_and_key_lifecycle() {
             key_id: key.id.clone(),
             provider_id: provider.id.clone(),
             request_id: "req-test-1".into(),
-            model: "deepseek-chat".into(),
+            model: "deepseek-flash".into(),
             usage: Some(TokenUsage {
                 input_tokens: 20,
                 output_tokens: 15,

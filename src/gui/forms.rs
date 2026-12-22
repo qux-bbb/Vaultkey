@@ -540,10 +540,14 @@ fn default_base(kind: &str) -> &'static str {
 
 fn default_model(kind: &str) -> &'static str {
     match kind {
-        "deepseek" => "deepseek-chat",
+        "deepseek" => DEEPSEEK_MODELS[0],
         _ => "",
     }
 }
+
+/// Current DeepSeek API models; shown as quick-pick chips for the DeepSeek
+/// provider kind and used for the automatic default model.
+const DEEPSEEK_MODELS: [&str; 2] = ["deepseek-flash", "deepseek-v4-pro"];
 
 fn base_placeholder(kind: &str) -> &'static str {
     match kind {
@@ -655,8 +659,8 @@ impl ProviderForm {
         let default_model = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(tr(
-                    "用于测试连接 / 说明，例如 deepseek-chat",
-                    "Used for connection tests / notes, e.g. deepseek-chat",
+                    "用于测试连接 / 说明，例如 deepseek-flash",
+                    "Used for connection tests / notes, e.g. deepseek-flash",
                 ))
                 .default_value(model_value)
         });
@@ -883,6 +887,40 @@ impl Render for ProviderForm {
         let api_key_input = Input::new(&self.api_key)
             .mask_toggle()
             .content_type(InputContentType::Password);
+        let deepseek_model_picker = if self.kind == "deepseek" {
+            let current_model = self.default_model.read(cx).value().trim().to_string();
+            Some(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Label::new(tr("DeepSeek 模型", "DeepSeek models"))
+                            .id("deepseek-model-label")
+                            .text_size(px(11.))
+                            .text_color(p.muted_fg),
+                    )
+                    .children(DEEPSEEK_MODELS.iter().map(|model| {
+                        let model: &'static str = model;
+                        let button = Button::new(format!("deepseek-model-{model}"))
+                            .small()
+                            .label(model);
+                        let button = if current_model == model {
+                            button.primary()
+                        } else {
+                            button.outline()
+                        };
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.default_model
+                                .update(cx, |state, cx| state.set_value(model, window, cx));
+                            this.error = None;
+                            cx.notify();
+                        }))
+                    })),
+            )
+        } else {
+            None
+        };
 
         v_flex()
             .gap_4()
@@ -924,6 +962,9 @@ impl Render for ProviderForm {
                 ),
                 Input::new(&self.default_model),
             ))
+            .when_some(deepseek_model_picker, |element, picker| {
+                element.child(picker)
+            })
             .child(labeled(
                 p,
                 tr("附加请求头", "Extra headers"),
@@ -992,7 +1033,7 @@ impl Render for ProviderForm {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_custom_expiry;
+    use super::{DEEPSEEK_MODELS, default_model, parse_custom_expiry};
 
     #[test]
     fn custom_expiry_accepts_documented_formats_and_rejects_garbage() {
@@ -1007,5 +1048,11 @@ mod tests {
             parse_custom_expiry("2030-01-02").unwrap(),
             parse_custom_expiry("2030-01-02 23:59:59").unwrap()
         );
+    }
+
+    #[test]
+    fn deepseek_uses_current_model_lineup() {
+        assert_eq!(default_model("deepseek"), "deepseek-flash");
+        assert_eq!(DEEPSEEK_MODELS, ["deepseek-flash", "deepseek-v4-pro"],);
     }
 }
