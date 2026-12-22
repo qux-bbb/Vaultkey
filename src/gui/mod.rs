@@ -41,18 +41,18 @@ use vaultkey::models::{DailyOverview, KeyView, Overview, ProviderView, TestResul
 use vaultkey::util::{format_local, thousands};
 
 use client::{Snapshot, api_client, load_snapshot};
-use forms::{KeyForm, ProviderForm};
+use forms::{KeyEditForm, KeyForm, ProviderForm};
 use i18n::{set_language, tr, tr_string};
 use prefs::UiPrefs;
 
 const WINDOW_WIDTH: f32 = 1320.;
 const WINDOW_HEIGHT: f32 = 840.;
 
-const COL_NAME: f32 = 190.;
-const COL_PROVIDER: f32 = 108.;
-const COL_STATUS: f32 = 78.;
-const COL_EXPIRY: f32 = 168.;
-const COL_ACTIONS: f32 = 214.;
+const COL_NAME: f32 = 172.;
+const COL_PROVIDER: f32 = 96.;
+const COL_STATUS: f32 = 74.;
+const COL_EXPIRY: f32 = 156.;
+const COL_ACTIONS: f32 = 280.;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -332,6 +332,9 @@ pub(crate) struct AppRoot {
 struct RecentSecret {
     name: String,
     secret: String,
+    /// True when this value came from rotating an existing key rather than
+    /// creating a new one.
+    rotated: bool,
 }
 
 impl AppRoot {
@@ -541,7 +544,19 @@ impl AppRoot {
     }
 
     pub(crate) fn set_recent_secret(&mut self, name: String, secret: String) {
-        self.recent_secret = Some(RecentSecret { name, secret });
+        self.recent_secret = Some(RecentSecret {
+            name,
+            secret,
+            rotated: false,
+        });
+    }
+
+    pub(crate) fn set_recent_rotated_secret(&mut self, name: String, secret: String) {
+        self.recent_secret = Some(RecentSecret {
+            name,
+            secret,
+            rotated: true,
+        });
     }
 
     fn apply_snapshot(&mut self, result: Result<Snapshot, String>) {
@@ -624,6 +639,20 @@ impl AppRoot {
         let form = cx.new(|cx| ProviderForm::new(window, cx, root, config, existing));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title(title).w(px(620.)).child(form.clone())
+        });
+    }
+
+    fn open_edit_key_dialog(&mut self, key: KeyView, window: &mut Window, cx: &mut Context<Self>) {
+        if key.status == "revoked" {
+            return;
+        }
+        let root = cx.entity();
+        let form = cx.new(|cx| KeyEditForm::new(window, cx, root, key));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(tr("编辑虚拟密钥", "Edit virtual key"))
+                .w(px(600.))
+                .child(form.clone())
         });
     }
 
@@ -1370,6 +1399,28 @@ impl AppRoot {
         let recent_card: Option<gpui_kit::AnyElement> = self.recent_secret.as_ref().map(|recent| {
             let secret_copy = recent.secret.clone();
             let name = recent.name.clone();
+            let recent_title = if recent.rotated {
+                tr_string(
+                    format!("刚刚轮换 · {name}"),
+                    format!("Just rotated · {name}"),
+                )
+            } else {
+                tr_string(
+                    format!("刚刚创建 · {name}"),
+                    format!("Just created · {name}"),
+                )
+            };
+            let recent_note = if recent.rotated {
+                tr(
+                    "完整新密钥在本次运行期间保留在这里",
+                    "The full new key stays here for this session",
+                )
+            } else {
+                tr(
+                    "完整密钥在本次运行期间保留在这里",
+                    "The full key stays here for this session",
+                )
+            };
             v_flex()
                 .gap_2()
                 .w_full()
@@ -1395,22 +1446,16 @@ impl AppRoot {
                                         .size(px(16.)),
                                 )
                                 .child(
-                                    Label::new(tr_string(
-                                        format!("刚刚创建 · {name}"),
-                                        format!("Just created · {name}"),
-                                    ))
-                                    .id("recent-secret-title")
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    Label::new(recent_title)
+                                        .id("recent-secret-title")
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .child(
-                                    Label::new(tr(
-                                        "完整密钥在本次运行期间保留在这里",
-                                        "The full key stays here for this session",
-                                    ))
-                                    .id("recent-secret-note")
-                                    .text_size(px(11.))
-                                    .text_color(p.muted_fg),
+                                    Label::new(recent_note)
+                                        .id("recent-secret-note")
+                                        .text_size(px(11.))
+                                        .text_color(p.muted_fg),
                                 ),
                         )
                         .child(
@@ -1661,6 +1706,7 @@ impl AppRoot {
                 let name_copy = key.name.clone();
                 let id_view = key.id.clone();
                 let name_view = key.name.clone();
+                let key_edit = key.clone();
                 let id_revoke = key.id.clone();
                 let name_revoke = key.name.clone();
 
@@ -1733,6 +1779,19 @@ impl AppRoot {
                     .tooltip(tr("查看完整虚拟密钥", "View the full virtual key"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.view_key_async(id_view.clone(), name_view.clone(), cx);
+                    }));
+                let edit_button = Button::new(format!("key-edit-{}", key.id))
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::SquarePen)
+                    .label(tr("编辑", "Edit"))
+                    .tooltip(tr(
+                        "编辑名称、有效期与上限，或轮换密钥",
+                        "Edit the name, expiry and limits, or rotate the key",
+                    ))
+                    .disabled(key.status == "revoked")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_edit_key_dialog(key_edit.clone(), window, cx);
                     }));
                 let revoke_button = Button::new(format!("key-revoke-{}", key.id))
                     .xsmall()
@@ -1838,6 +1897,7 @@ impl AppRoot {
                             .items_center()
                             .child(copy_button)
                             .child(view_button)
+                            .child(edit_button)
                             .child(revoke_button),
                     )
                     .into_any_element()

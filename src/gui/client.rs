@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use vaultkey::config::{AppConfig, ensure_admin_token};
 use vaultkey::models::{
     CreateKeyRequest, CreateKeyResponse, CreateProviderRequest, DailyOverview, KeyView, Overview,
-    ProviderView, SecretResponse, TestResult, UpdateProviderRequest,
+    ProviderView, RotateKeyResponse, SecretResponse, TestResult, UpdateKeyRequest,
+    UpdateProviderRequest,
 };
 
 use super::i18n::{tr, tr_string};
@@ -198,6 +199,21 @@ impl AdminClient {
         self.post_empty(
             &format!("/keys/{id}/reveal"),
             tr("读取虚拟密钥", "Read virtual key"),
+        )
+    }
+
+    pub fn update_key(&self, id: &str, request: &UpdateKeyRequest) -> Result<KeyView, String> {
+        self.patch(
+            &format!("/keys/{id}"),
+            request,
+            tr("保存虚拟密钥", "Save virtual key"),
+        )
+    }
+
+    pub fn rotate_key(&self, id: &str) -> Result<RotateKeyResponse, String> {
+        self.post_empty(
+            &format!("/keys/{id}/rotate"),
+            tr("轮换虚拟密钥", "Rotate virtual key"),
         )
     }
 

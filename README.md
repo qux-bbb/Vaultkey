@@ -12,8 +12,8 @@
 - **DeepSeek 当前模型快捷选择**：DeepSeek 类型默认填入 `deepseek-flash`，并在默认模型输入框下方提供 `deepseek-flash` / `deepseek-v4-pro` 两个快捷按钮（仍可手动填写其他兼容模型）。
 - **测试连接**：优先 `GET {base_url}/models`，不可用时用默认模型发一条 `max_tokens=1` 的最小 Chat 请求；成功与失败结果（状态、耗时、原始错误体）直接显示在界面里。
 - **查看上游密钥**：配置后可随时点服务卡片上的「查看密钥」再次查看并复制真实 API key；每次查看都会记入 `provider_access_log`。
-- **虚拟 key**：创建、随时**再次复制**、查看完整值、一键吊销；有效期支持 `24 小时 / 7 天 / 30 天 / 自定义本地日期时间 / 永不过期`，另有 Token 总量上限、每分钟请求上限。
-- **新密钥始终可见**：创建后的完整密钥除了弹出确认框，还会保留在密钥页顶部的「刚刚创建」卡片里（可再次复制，或点「隐藏」关闭；本次运行期间有效），列表里也有带文字的「复制 / 查看 / 吊销」按钮。
+- **虚拟 key**：创建、随时**再次复制**、查看完整值、编辑名称 / 有效期 / Token 上限 / 每分钟请求上限、轮换密钥、一键吊销；有效期支持 `24 小时 / 7 天 / 30 天 / 自定义本地日期时间 / 永不过期`。编辑不会更换密钥；轮换会立即作废旧密钥并展示新密钥，名称、有效期、上限和已统计用量保留。
+- **新密钥始终可见**：创建或轮换后的完整密钥除了弹出确认框，还会保留在密钥页顶部的「刚刚创建 / 刚刚轮换」卡片里（可再次复制，或点「隐藏」关闭；本次运行期间有效），列表里也有带文字的「复制 / 查看 / 编辑 / 吊销」按钮。
 - **应用图标**：`assets/vaultkey.ico` 同时嵌入 Windows 可执行文件资源，并作为窗口 / 任务栏图标显示。
 - **临时密钥预设**：24 小时有效 + 创建后 1 小时内必须首次使用；界面有“临时”标签。
 - **OpenAI 兼容本地代理**：`POST /v1/chat/completions`（流式 / 非流式）与 `GET /v1/models` 透传；用虚拟 key 换掉真实上游 key。
@@ -77,7 +77,7 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 
 - **主密钥**：首次启动生成 32 字节随机主密钥；Windows 上用 DPAPI（当前用户）包裹后写入 `<data>\master.key`。非 Windows 平台退化为 0600 文件，仅适合开发。
 - **加密**：上游 key 与虚拟 key 使用 ChaCha20-Poly1305 加密后存入 SQLite；每条密文使用独立随机 nonce，AAD 绑定到 `provider:<id>` / `virtual_key:<id>` 的具体字段，密文不能搬到另一行使用。
-- **转发鉴权**：虚拟 key 形如 `vk_<id>_<secret>`；数据库只保存带域分离的 SHA-256 哈希与展示前缀。代理按 id 查行、常量时间比较哈希，转发路径不解密。只有虚拟 key 的「复制 / 查看 / 轮换」与上游的「查看密钥」才解密，且都会记录审计。
+- **转发鉴权**：虚拟 key 形如 `vk_<id>_<secret>`；数据库只保存带域分离的 SHA-256 哈希与展示前缀。代理按 id 查行、常量时间比较哈希，转发路径不解密。只有虚拟 key 的「复制 / 查看」与上游的「查看密钥」才解密，且都会记录审计；创建 / 轮换 / 编辑 / 吊销也会写入审计。
 - **管理 API**：只绑定 `127.0.0.1`，要求 `X-Vaultkey-Admin-Token`（文件 `admin.token`，随机生成）并校验 `Host` 为本机；不发送 CORS 头。
 - **局域网访问（默认关闭）**：代理默认只监听 `127.0.0.1`。通过界面开关或 `--proxy-bind 0.0.0.0` 开启后，同一局域网的设备可使用 `http://<本机局域网 IP>:8787/v1` 与虚拟密钥；代理只接受来自本机、私有网段、链路本地和共享地址段（含 Tailscale 的 `100.64.0.0/10`）的连接，其他公网来源返回 403。管理 API 不会随局域网模式对外开放。Windows 防火墙需要放行专用网络的入站（界面提供放行助手，规则限定程序、端口与 LocalSubnet）。LAN 模式是明文 HTTP，虚拟密钥会明文经过局域网，仅建议在可信的专用网络使用；跨公网请用 HTTPS 隧道或反向代理，不要把 8787 / 8788 直接映射到公网。
 - **审计不是防篡改账本**：本机同用户进程可以直接改 SQLite；它用于追溯操作，不用于对抗本机管理员。
@@ -104,7 +104,7 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 - 一个虚拟 key 绑定一个上游；暂不支持多上游 fallback / 模型别名路由。
 - 不计算费用；不提供按模型拆分的历史报表。
 - 暂未内置 HTTPS / TLS 与设备绑定 / mTLS；LAN 模式是明文 HTTP，只适合可信的专用网络，跨公网请用 HTTPS 隧道或反向代理。
-- 「编辑密钥上限 / 轮换」目前只有后端 API（`POST /admin/keys/{id}/rotate`），界面第一版只提供创建、复制、查看、吊销。
+- 已创建的密钥不能在界面更换绑定的上游服务；吊销不可撤销，已吊销的密钥不能编辑或轮换。
 - 未做托盘图标、开机自启、安装包与自动更新。关闭窗口不会停止后台代理；需要停止时用「接入与状态」页的按钮（或管理 API `/admin/shutdown`）。
 - GUI 只在 Windows 上实际跑过；Linux / macOS 的无头守护进程路径可编译但未实测。
 
@@ -119,8 +119,8 @@ cargo build
 
 当前测试（12 项）覆盖：
 
-- `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
-- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
+- `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
+- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
 - `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言偏好的保存与读取、默认值以及损坏配置文件降级。
@@ -152,6 +152,10 @@ cargo build
 | 局域网访问（已开启） |
 |---|
 | ![局域网访问](docs/screenshots/lan-access.png) |
+
+| 编辑密钥（名称、有效期、上限） | 轮换密钥确认 |
+|---|---|
+| ![编辑密钥](docs/screenshots/key-edit.png) | ![轮换确认](docs/screenshots/key-rotate-confirm.png) |
 
 | 吊销确认 | 接入与状态 |
 |---|---|
@@ -205,6 +209,7 @@ assets/
 | POST | `/admin/providers/{id}/reveal` | 解密返回上游真实 API key，并写入 `provider_access_log` |
 | GET / POST | `/admin/keys` | 列表（不含明文）/ 创建（响应含 `secret`） |
 | GET | `/admin/keys/{id}` | 详情（不含明文） |
+| PATCH | `/admin/keys/{id}` | 编辑名称、有效期、Token 上限、每分钟上限（全量字段；已吊销拒绝；保存有效期会清除创建时的首次使用期限） |
 | POST | `/admin/keys/{id}/reveal` | 解密返回完整 key，写 `reveal` 审计（界面的复制与查看都走它） |
 | POST | `/admin/keys/{id}/rotate` | 轮换密钥并立即作废旧 key |
 | POST | `/admin/keys/{id}/revoke` | 吊销 |

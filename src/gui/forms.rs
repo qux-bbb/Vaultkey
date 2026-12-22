@@ -15,14 +15,15 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{ClipboardItem, Entity, Window, div, px};
+use gpui_kit::{ClipboardItem, Entity, FontWeight, Window, div, px};
 
 use serde_json::Value;
 use vaultkey::config::AppConfig;
 use vaultkey::models::{
-    CreateKeyRequest, CreateProviderRequest, ProviderView, UpdateProviderRequest,
+    CreateKeyRequest, CreateProviderRequest, KeyView, ProviderView, UpdateKeyRequest,
+    UpdateProviderRequest,
 };
-use vaultkey::util::{format_local, now_secs};
+use vaultkey::util::{format_local, now_secs, thousands};
 
 use super::client::api_client;
 use super::i18n::{tr, tr_string};
@@ -522,6 +523,441 @@ impl Render for KeyForm {
                             .loading(self.submitting)
                             .disabled(self.submitting)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Virtual key edit form (name, expiry, limits, and rotation)
+// ---------------------------------------------------------------------------
+
+pub(super) struct KeyEditForm {
+    root: Entity<AppRoot>,
+    key_id: String,
+    provider_name: String,
+    used_tokens: i64,
+    name: Entity<InputState>,
+    max_tokens: Entity<InputState>,
+    max_rpm: Entity<InputState>,
+    expires_at: Entity<InputState>,
+    error: Option<String>,
+    submitting: bool,
+    rotating: bool,
+    confirm_rotate: bool,
+}
+
+impl KeyEditForm {
+    pub(super) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        root: Entity<AppRoot>,
+        key: KeyView,
+    ) -> Self {
+        let name_default = key.name.clone();
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(name_default));
+        let token_default = key
+            .limits
+            .max_tokens_total
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let max_tokens = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("留空 = 不限", "Empty = no limit"))
+                .default_value(token_default)
+        });
+        let rpm_default = key
+            .limits
+            .max_requests_per_min
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let max_rpm = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("留空 = 不限", "Empty = no limit"))
+                .default_value(rpm_default)
+        });
+        let expiry_default = key
+            .expires_at
+            .map(|ts| format_local(ts, "%Y-%m-%d %H:%M"))
+            .unwrap_or_default();
+        let expires_at = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("留空 = 永不过期", "Leave empty = never expires"))
+                .default_value(expiry_default)
+        });
+        Self {
+            root,
+            key_id: key.id,
+            provider_name: key.provider_name,
+            used_tokens: key.usage.total_tokens,
+            name,
+            max_tokens,
+            max_rpm,
+            expires_at,
+            error: None,
+            submitting: false,
+            rotating: false,
+            confirm_rotate: false,
+        }
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting || self.rotating {
+            return;
+        }
+        let name = self.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error = Some(tr("请填写密钥名称", "Enter a name for the key").into());
+            cx.notify();
+            return;
+        }
+        let parse_limit = |raw: String, label: &str| -> Result<Option<i64>, String> {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            match raw.parse::<i64>() {
+                Ok(value) if value > 0 => Ok(Some(value)),
+                _ => Err(tr_string(
+                    format!("{label}需要是正整数，留空表示不限"),
+                    format!("{label} must be a positive integer, or leave empty for no limit"),
+                )),
+            }
+        };
+        let max_tokens = match parse_limit(
+            self.max_tokens.read(cx).value().to_string(),
+            tr("Token 上限", "Token limit"),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let max_rpm = match parse_limit(
+            self.max_rpm.read(cx).value().to_string(),
+            tr("每分钟请求上限", "Requests-per-minute limit"),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let raw_expiry = self.expires_at.read(cx).value().trim().to_string();
+        let expires_at = if raw_expiry.is_empty() {
+            None
+        } else {
+            let now = now_secs();
+            match parse_custom_expiry(&raw_expiry) {
+                Ok(timestamp) if timestamp > now => Some(timestamp),
+                Ok(_) => {
+                    self.error = Some(
+                        tr(
+                            "到期时间必须晚于当前时间；不想设置到期时间请留空",
+                            "The expiry must be in the future; leave it empty to remove the expiry",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                Err(message) => {
+                    self.error = Some(message);
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let request = UpdateKeyRequest {
+            name,
+            expires_at,
+            max_tokens_total: max_tokens,
+            max_requests_per_min: max_rpm,
+        };
+        let config = self.root.read(cx).config.clone();
+        let id = self.key_id.clone();
+        self.error = None;
+        self.confirm_rotate = false;
+        self.submitting = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let client = api_client(&config)?;
+            client.update_key(&id, &request)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.submitting = false;
+                match result {
+                    Ok(key) => {
+                        window.close_dialog(cx);
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            tr_string(
+                                format!("已保存「{}」的设置", key.name),
+                                format!("Saved settings for “{}”", key.name),
+                            ),
+                            cx,
+                        );
+                        let root = this.root.clone();
+                        root.update(cx, |root, cx| root.refresh(cx));
+                    }
+                    Err(message) => {
+                        this.error = Some(message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn rotate_now(&mut self, cx: &mut Context<Self>) {
+        if self.submitting || self.rotating {
+            return;
+        }
+        let config = self.root.read(cx).config.clone();
+        let id = self.key_id.clone();
+        self.error = None;
+        self.confirm_rotate = false;
+        self.rotating = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let client = api_client(&config)?;
+            client.rotate_key(&id)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.rotating = false;
+                match result {
+                    Ok(response) => {
+                        let secret = response.secret.clone();
+                        cx.write_to_clipboard(ClipboardItem::new_string(secret.clone()));
+                        window.close_dialog(cx);
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            tr(
+                                "虚拟密钥已轮换；新密钥已复制到剪贴板",
+                                "Virtual key rotated; the new key was copied to the clipboard",
+                            ),
+                            cx,
+                        );
+                        let root = this.root.clone();
+                        let name = response.key.name.clone();
+                        let recent_name = name.clone();
+                        let recent_secret = secret.clone();
+                        root.update(cx, |root, cx| {
+                            root.set_recent_rotated_secret(recent_name, recent_secret);
+                            root.refresh(cx);
+                        });
+                        open_secret_dialog(
+                            window,
+                            cx,
+                            secret,
+                            tr_string(
+                                format!("虚拟密钥已轮换 · {name}"),
+                                format!("Virtual key rotated · {name}"),
+                            ),
+                            tr(
+                                "旧密钥已立即失效；新密钥已复制到剪贴板。关闭后仍可在「密钥」页重新复制。",
+                                "The old key stopped working immediately; the new key was copied to the clipboard. You can copy it again from the Keys page after closing.",
+                            )
+                            .to_string(),
+                        );
+                    }
+                    Err(message) => {
+                        this.error = Some(message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for KeyEditForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let busy = self.submitting || self.rotating;
+        v_flex()
+            .gap_4()
+            .w_full()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Label::new(tr_string(
+                            format!("上游：{}", self.provider_name),
+                            format!("Upstream: {}", self.provider_name),
+                        ))
+                        .text_size(px(12.))
+                        .text_color(p.foreground),
+                    )
+                    .child(
+                        Label::new(tr_string(
+                            format!("已用 {} tokens", thousands(self.used_tokens)),
+                            format!("{} tokens used", thousands(self.used_tokens)),
+                        ))
+                        .text_size(px(12.))
+                        .text_color(p.muted_fg),
+                    ),
+            )
+            .child(labeled(p, tr("名称", "Name"), Input::new(&self.name)))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(labeled(
+                        p,
+                        tr(
+                            "有效期（本地时间，留空 = 永不过期）",
+                            "Expiry (local time; empty = never expires)",
+                        ),
+                        Input::new(&self.expires_at),
+                    ))
+                    .child(hint(
+                        p,
+                        tr(
+                            "格式 YYYY-MM-DD HH:MM，只填日期按当天 23:59:59 处理。保存后会清除创建时的首次使用期限。",
+                            "Format YYYY-MM-DD HH:MM; a date alone means 23:59:59 on that day. Saving clears any first-use activation deadline from creation.",
+                        ),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .w_full()
+                    .items_start()
+                    .child(div().flex_1().min_w(px(0.)).child(labeled(
+                        p,
+                        tr("Token 上限（可选）", "Token limit (optional)"),
+                        Input::new(&self.max_tokens),
+                    )))
+                    .child(div().flex_1().min_w(px(0.)).child(labeled(
+                        p,
+                        tr(
+                            "每分钟请求上限（可选）",
+                            "Requests per minute (optional)",
+                        ),
+                        Input::new(&self.max_rpm),
+                    ))),
+            )
+            .child(hint(
+                p,
+                tr(
+                    "Token 上限按上游返回的 usage 累计；调低到已用量以下会让密钥立即进入预算用尽状态。留空表示不限。",
+                    "The token limit is compared with cumulative upstream usage; lowering it below the amount already used makes the key exhausted immediately. Leave empty for no limit.",
+                ),
+            ))
+            .when_some(self.error.clone(), |element, message: String| {
+                element.child(error_box(p, message.as_str()))
+            })
+            .when(self.confirm_rotate, |element| {
+                element.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(p.warning)
+                        .w_full()
+                        .child(
+                            Label::new(tr("确认轮换密钥？", "Rotate this virtual key?"))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.warning),
+                        )
+                        .child(
+                            Label::new(tr(
+                                "旧密钥会立即失效，使用它的客户端将收到 401；将生成并展示新密钥。上方未保存的修改不会随轮换保存。",
+                                "The old key stops working immediately and clients using it will receive 401; a new key will be generated and shown. Unsaved edits above are not saved by rotating.",
+                            ))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("key-edit-rotate-cancel")
+                                        .small()
+                                        .label(tr("取消", "Cancel"))
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_rotate = false;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("key-edit-rotate-confirm")
+                                        .small()
+                                        .danger()
+                                        .icon(IconName::RefreshCw)
+                                        .label(tr("确认轮换", "Rotate now"))
+                                        .loading(self.rotating)
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.rotate_now(cx);
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Button::new("key-edit-rotate")
+                            .small()
+                            .outline()
+                            .icon(IconName::RefreshCw)
+                            .label(if self.confirm_rotate {
+                                tr("返回编辑", "Back to editing")
+                            } else {
+                                tr("轮换密钥…", "Rotate key…")
+                            })
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_rotate = !this.confirm_rotate;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("key-edit-cancel")
+                                    .label(tr("取消", "Cancel"))
+                                    .disabled(busy)
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                Button::new("key-edit-submit")
+                                    .primary()
+                                    .label(if self.submitting {
+                                        tr("保存中…", "Saving…")
+                                    } else {
+                                        tr("保存", "Save")
+                                    })
+                                    .loading(self.submitting)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit(window, cx)
+                                    })),
+                            ),
                     ),
             )
     }
