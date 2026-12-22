@@ -7,6 +7,8 @@
 mod client;
 mod forms;
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, h_flex, v_flex};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -63,6 +65,8 @@ pub fn run_gui(config: AppConfig) -> Result<(), String> {
             let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                icon: app_icon(),
+                app_id: Some("Vaultkey".to_string()),
                 ..Default::default()
             };
             let view_config = config.clone();
@@ -74,6 +78,14 @@ pub fn run_gui(config: AppConfig) -> Result<(), String> {
             cx.activate(true);
         });
     Ok(())
+}
+
+/// Decode the bundled PNG into the RGBA bitmap GPUI uses for the taskbar /
+/// title-bar window icon. The same artwork is embedded in the .exe via build.rs.
+fn app_icon() -> Option<Arc<image::RgbaImage>> {
+    image::load_from_memory(include_bytes!("../../assets/vaultkey.png"))
+        .ok()
+        .map(|image| Arc::new(image.to_rgba8()))
 }
 
 // ---------------------------------------------------------------------------
