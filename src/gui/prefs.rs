@@ -1,0 +1,88 @@
+//! Small, non-secret desktop preferences persisted next to the vault data.
+//!
+//! These only control local presentation (theme, and later language); they
+//! contain no credentials and never reach the proxy or admin API.
+
+use std::path::Path;
+
+use gpui_kit::component::ThemeMode;
+use serde::{Deserialize, Serialize};
+
+const PREFS_FILE: &str = "ui-settings.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemePref {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemePref {
+    pub(crate) fn mode(self) -> ThemeMode {
+        match self {
+            ThemePref::Dark => ThemeMode::Dark,
+            ThemePref::Light => ThemeMode::Light,
+        }
+    }
+
+    pub(crate) fn toggled(self) -> Self {
+        match self {
+            ThemePref::Dark => ThemePref::Light,
+            ThemePref::Light => ThemePref::Dark,
+        }
+    }
+
+    pub(crate) fn is_dark(self) -> bool {
+        matches!(self, ThemePref::Dark)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct UiPrefs {
+    pub(crate) theme: ThemePref,
+}
+
+impl UiPrefs {
+    /// Read `<data_dir>/ui-settings.json`. A missing or unreadable file falls
+    /// back to the defaults so a bad preference file can never block startup.
+    pub(crate) fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(PREFS_FILE);
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save(&self, data_dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(data_dir).map_err(|e| format!("无法创建数据目录：{e}"))?;
+        let json =
+            serde_json::to_string_pretty(self).map_err(|e| format!("无法序列化界面设置：{e}"))?;
+        std::fs::write(data_dir.join(PREFS_FILE), json)
+            .map_err(|e| format!("无法保存界面设置：{e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_preference_roundtrips_and_bad_files_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);
+        assert!(!dir.path().join(PREFS_FILE).exists());
+
+        let prefs = UiPrefs {
+            theme: ThemePref::Light,
+        };
+        prefs.save(dir.path()).unwrap();
+        assert_eq!(UiPrefs::load(dir.path()), prefs);
+        assert_eq!(prefs.theme.toggled(), ThemePref::Dark);
+        assert_eq!(ThemePref::Dark.toggled().mode(), ThemeMode::Light);
+
+        std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
+        assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);
+    }
+}

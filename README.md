@@ -20,6 +20,7 @@
 - **用量可视化**：密钥页展示近 14 天 Token 柱状图与每个 key 的累计用量。
 - **自定义请求头**：在“附加请求头”里填 JSON，例如 OpenCode Go 的会话头 `{"x-opencode-session":"…"}`；测试连接与转发都会带上。
 - **桌面优先的进程模型**：GUI 自动拉起后台 `vaultkey serve`，关闭窗口后代理继续工作；在“接入与状态”页可手动停止后台；离线时可一键重新启动。
+- **界面主题切换**：侧边栏底部一键在深色 / 浅色主题之间切换，所有 GPUI Kit 控件同步变色；选择保存在数据目录的 `ui-settings.json`，重启后保留（首次默认深色）。
 - **审计**：虚拟 key 的 create / reveal（复制与查看）/ rotate / revoke 写入 `key_access_log`；上游 key 的 reveal 写入 `provider_access_log`。
 
 ## 快速开始
@@ -121,6 +122,10 @@ cargo build
 |---|---|
 | ![上游测试](docs/screenshots/providers-test.png) | ![自定义过期时间](docs/screenshots/custom-expiry.png) |
 
+| 浅色主题 |
+|---|
+| ![浅色主题](docs/screenshots/theme-light.png) |
+
 | 吊销确认 | 接入与状态 |
 |---|---|
 | ![吊销确认](docs/screenshots/revoke-confirm.png) | ![接入与状态](docs/screenshots/guide.png) |
@@ -144,6 +149,7 @@ src/
     mod.rs        GPUI Kit 应用根视图、侧边栏、密钥 / 上游 / 接入页
     forms.rs      新建密钥与上游表单对话框
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
+    prefs.rs      界面偏好（主题）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
 build.rs          把 assets/vaultkey.ico 嵌入 Windows 可执行文件

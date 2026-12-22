@@ -6,6 +6,7 @@
 
 mod client;
 mod forms;
+mod prefs;
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, h_flex, v_flex};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, WindowExt as _,
+    ActiveTheme as _, Icon, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     chart::BarChart,
     empty::{
@@ -38,6 +39,7 @@ use vaultkey::util::{format_local, thousands};
 
 use client::{Snapshot, api_client, load_snapshot};
 use forms::{KeyForm, ProviderForm};
+use prefs::UiPrefs;
 
 const WINDOW_WIDTH: f32 = 1320.;
 const WINDOW_HEIGHT: f32 = 840.;
@@ -53,15 +55,17 @@ const COL_ACTIONS: f32 = 214.;
 // ---------------------------------------------------------------------------
 
 pub fn run_gui(config: AppConfig) -> Result<(), String> {
+    let startup_prefs = UiPrefs::load(&config.data_dir);
     application()
         // `AllAssets` registers the full Lucide catalog; the smaller default
         // bundle leaves most of the icons used on our pages blank.
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             init(cx);
-            // A dark workstation look; the component library still follows tokens
-            // for every control (buttons, inputs, dialogs, charts...).
-            Theme::change(ThemeMode::Dark, None, cx);
+            // The component library follows theme tokens for every control
+            // (buttons, inputs, dialogs, charts...), so the whole window
+            // switches between the built-in dark and light themes together.
+            Theme::change(startup_prefs.theme.mode(), None, cx);
             let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -72,7 +76,7 @@ pub fn run_gui(config: AppConfig) -> Result<(), String> {
             let view_config = config.clone();
             open_window(options, cx, move |_window, cx| {
                 let config = view_config.clone();
-                cx.new(move |cx| AppRoot::new(config, cx))
+                cx.new(move |cx| AppRoot::new(config, startup_prefs, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);
@@ -290,6 +294,7 @@ pub(crate) struct AppRoot {
     daily: Vec<DailyOverview>,
     busy_provider: Option<String>,
     test_result: Option<(String, TestResult)>,
+    prefs: UiPrefs,
     /// Full value of the key created during this GUI session, shown in a
     /// dismissible card until the user hides it or creates another one.
     recent_secret: Option<RecentSecret>,
@@ -302,7 +307,7 @@ struct RecentSecret {
 }
 
 impl AppRoot {
-    fn new(config: AppConfig, cx: &mut Context<Self>) -> Self {
+    fn new(config: AppConfig, prefs: UiPrefs, cx: &mut Context<Self>) -> Self {
         let task_config = config.clone();
         let task = cx
             .background_executor()
@@ -327,8 +332,20 @@ impl AppRoot {
             daily: Vec::new(),
             busy_provider: None,
             test_result: None,
+            prefs,
             recent_secret: None,
         }
+    }
+
+    /// Switch between the built-in dark and light GPUI Kit themes and persist
+    /// the choice in `<data_dir>/ui-settings.json` for the next launch.
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.theme = self.prefs.theme.toggled();
+        Theme::change(self.prefs.theme.mode(), Some(window), cx);
+        if let Err(message) = self.prefs.save(&self.config.data_dir) {
+            toast(window, NotificationType::Error, message, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn set_recent_secret(&mut self, name: String, secret: String) {
@@ -889,10 +906,32 @@ impl AppRoot {
             (IconName::CircleAlert, p.danger, "后台代理未连接")
         };
 
+        let theme_label = if self.prefs.theme.is_dark() {
+            "切换到浅色主题"
+        } else {
+            "切换到深色主题"
+        };
+        let theme_switch = Button::new("sidebar-theme-toggle")
+            .small()
+            .outline()
+            .icon(if self.prefs.theme.is_dark() {
+                IconName::Sun
+            } else {
+                IconName::Moon
+            })
+            .label(if self.prefs.theme.is_dark() {
+                "浅色"
+            } else {
+                "深色"
+            })
+            .tooltip(theme_label)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)));
+
         let footer = SidebarFooter::new().child(
             v_flex()
-                .gap_1()
+                .gap_2()
                 .w_full()
+                .child(theme_switch)
                 .child(
                     h_flex()
                         .gap_2()
