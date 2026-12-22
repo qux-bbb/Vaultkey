@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputContentType, InputState};
@@ -21,7 +22,7 @@ use vaultkey::config::AppConfig;
 use vaultkey::models::{
     CreateKeyRequest, CreateProviderRequest, ProviderView, UpdateProviderRequest,
 };
-use vaultkey::util::now_secs;
+use vaultkey::util::{format_local, now_secs};
 
 use super::client::api_client;
 use super::{AppRoot, Palette, open_secret_dialog, palette, toast};
@@ -74,14 +75,16 @@ enum ExpiryPreset {
     Hours24,
     Days7,
     Days30,
+    Custom,
     Never,
 }
 
 impl ExpiryPreset {
-    const ALL: [ExpiryPreset; 4] = [
+    const ALL: [ExpiryPreset; 5] = [
         ExpiryPreset::Hours24,
         ExpiryPreset::Days7,
         ExpiryPreset::Days30,
+        ExpiryPreset::Custom,
         ExpiryPreset::Never,
     ];
 
@@ -90,6 +93,7 @@ impl ExpiryPreset {
             ExpiryPreset::Hours24 => "24 小时",
             ExpiryPreset::Days7 => "7 天",
             ExpiryPreset::Days30 => "30 天",
+            ExpiryPreset::Custom => "自定义",
             ExpiryPreset::Never => "永不过期",
         }
     }
@@ -99,7 +103,7 @@ impl ExpiryPreset {
             ExpiryPreset::Hours24 => Some(24 * 3600),
             ExpiryPreset::Days7 => Some(7 * 24 * 3600),
             ExpiryPreset::Days30 => Some(30 * 24 * 3600),
-            ExpiryPreset::Never => None,
+            ExpiryPreset::Custom | ExpiryPreset::Never => None,
         }
     }
 
@@ -124,8 +128,38 @@ impl ExpiryPreset {
             ExpiryPreset::Hours24 => "临时密钥：24 小时后自动失效，且需在创建后 1 小时内首次使用。",
             ExpiryPreset::Days7 => "7 天后自动失效。",
             ExpiryPreset::Days30 => "30 天后自动失效。",
+            ExpiryPreset::Custom => {
+                "填写本地时间，例如 2026-12-31 23:59；只填日期时按当天 23:59:59 处理。"
+            }
             ExpiryPreset::Never => "不会自动过期；仍可随时手动吊销。",
         }
+    }
+}
+
+/// Parse a user-entered local expiry time into a Unix timestamp.
+/// Accepts `YYYY-MM-DD HH:MM[:SS]`, `YYYY/MM/DD HH:MM`, or a bare date
+/// (interpreted as 23:59:59 local time on that day).
+fn parse_custom_expiry(raw: &str) -> Result<i64, String> {
+    let normalized = raw.trim().replace(['/', '.'], "-");
+    if normalized.is_empty() {
+        return Err("请填写自定义过期时间，例如 2026-12-31 23:59".into());
+    }
+    let naive = if let Ok(dt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S") {
+        dt
+    } else if let Ok(date) = NaiveDate::parse_from_str(&normalized, "%Y-%m-%d") {
+        match date.and_hms_opt(23, 59, 59) {
+            Some(dt) => dt,
+            None => return Err("自定义过期时间无效".into()),
+        }
+    } else {
+        return Err("自定义过期时间格式应为 YYYY-MM-DD HH:MM，例如 2026-12-31 23:59".into());
+    };
+    match Local.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Ok(dt.timestamp()),
+        LocalResult::Ambiguous(first, _) => Ok(first.timestamp()),
+        LocalResult::None => Err("该本地时间不存在（可能处于夏令时切换），请换一个时间".into()),
     }
 }
 
@@ -136,6 +170,7 @@ pub(super) struct KeyForm {
     name: Entity<InputState>,
     max_tokens: Entity<InputState>,
     max_rpm: Entity<InputState>,
+    expiry_at: Entity<InputState>,
     expiry_preset: ExpiryPreset,
     error: Option<String>,
     submitting: bool,
@@ -152,6 +187,12 @@ impl KeyForm {
             .new(|cx| InputState::new(window, cx).placeholder("名称，例如：ci-runner / 临时演示"));
         let max_tokens = cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限"));
         let max_rpm = cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限"));
+        let default_custom = format_local(now_secs() + 24 * 3600, "%Y-%m-%d %H:%M");
+        let expiry_at = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("例如 2026-12-31 23:59")
+                .default_value(default_custom)
+        });
         let selected_provider = providers.first().map(|p| p.id.clone());
         Self {
             root,
@@ -160,6 +201,7 @@ impl KeyForm {
             name,
             max_tokens,
             max_rpm,
+            expiry_at,
             expiry_preset: ExpiryPreset::Never,
             error: None,
             submitting: false,
@@ -212,10 +254,28 @@ impl KeyForm {
 
         let now = now_secs();
         let preset = self.expiry_preset;
+        let expires_at = if preset == ExpiryPreset::Custom {
+            let raw = self.expiry_at.read(cx).value().trim().to_string();
+            match parse_custom_expiry(&raw) {
+                Ok(timestamp) if timestamp > now => Some(timestamp),
+                Ok(_) => {
+                    self.error = Some("自定义过期时间必须晚于当前时间".into());
+                    cx.notify();
+                    return;
+                }
+                Err(message) => {
+                    self.error = Some(message);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            preset.expires_at(now)
+        };
         let request = CreateKeyRequest {
             name,
             provider_id,
-            expires_at: preset.expires_at(now),
+            expires_at,
             activation_window_seconds: preset.activation_window(),
             max_tokens_total: max_tokens,
             max_requests_per_min: max_rpm,
@@ -340,6 +400,13 @@ impl Render for KeyForm {
                             .text_color(p.muted_fg),
                     )
                     .child(h_flex().gap_2().flex_wrap().children(expiry_buttons))
+                    .when(self.expiry_preset == ExpiryPreset::Custom, |element| {
+                        element.child(labeled(
+                            p,
+                            "自定义过期时间（本地时间）",
+                            Input::new(&self.expiry_at),
+                        ))
+                    })
                     .child(hint(p, self.expiry_preset.hint())),
             )
             .child(
@@ -792,5 +859,25 @@ impl Render for ProviderForm {
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_custom_expiry;
+
+    #[test]
+    fn custom_expiry_accepts_documented_formats_and_rejects_garbage() {
+        assert!(parse_custom_expiry("2026-12-31 23:59").is_ok());
+        assert!(parse_custom_expiry("2026/12/31 23:59").is_ok());
+        assert!(parse_custom_expiry("2026-12-31 23:59:59").is_ok());
+        assert!(parse_custom_expiry("").is_err());
+        assert!(parse_custom_expiry("2026-13-40 25:99").is_err());
+        assert!(parse_custom_expiry("明天").is_err());
+        // A bare date means the end of that local day.
+        assert_eq!(
+            parse_custom_expiry("2030-01-02").unwrap(),
+            parse_custom_expiry("2030-01-02 23:59:59").unwrap()
+        );
     }
 }

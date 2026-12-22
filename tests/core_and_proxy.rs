@@ -189,6 +189,7 @@ fn crypto_store_and_key_lifecycle() {
         )
         .unwrap();
     assert_eq!(key2.limits.activation_window_seconds, None);
+    assert_eq!(key2.expires_at, Some(now + 3600));
     let (rotated, secret2_new) = store.rotate_key(&master, &key2.id).unwrap();
     assert_ne!(secret2_new, secret2);
     assert_eq!(store.reveal_key(&master, &key2.id).unwrap(), secret2_new);
