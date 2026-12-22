@@ -46,7 +46,7 @@ const COL_NAME: f32 = 190.;
 const COL_PROVIDER: f32 = 108.;
 const COL_STATUS: f32 = 78.;
 const COL_EXPIRY: f32 = 168.;
-const COL_ACTIONS: f32 = 176.;
+const COL_ACTIONS: f32 = 214.;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -290,6 +290,15 @@ pub(crate) struct AppRoot {
     daily: Vec<DailyOverview>,
     busy_provider: Option<String>,
     test_result: Option<(String, TestResult)>,
+    /// Full value of the key created during this GUI session, shown in a
+    /// dismissible card until the user hides it or creates another one.
+    recent_secret: Option<RecentSecret>,
+}
+
+#[derive(Clone)]
+struct RecentSecret {
+    name: String,
+    secret: String,
 }
 
 impl AppRoot {
@@ -318,7 +327,12 @@ impl AppRoot {
             daily: Vec::new(),
             busy_provider: None,
             test_result: None,
+            recent_secret: None,
         }
+    }
+
+    pub(crate) fn set_recent_secret(&mut self, name: String, secret: String) {
+        self.recent_secret = Some(RecentSecret { name, secret });
     }
 
     fn apply_snapshot(&mut self, result: Result<Snapshot, String>) {
@@ -735,6 +749,7 @@ impl AppRoot {
                     this.daily.clear();
                     this.busy_provider = None;
                     this.test_result = None;
+                    this.recent_secret = None;
                     toast(
                         window,
                         NotificationType::Success,
@@ -1008,6 +1023,99 @@ impl AppRoot {
                     ),
             );
 
+        let recent_card: Option<gpui_kit::AnyElement> = self.recent_secret.as_ref().map(|recent| {
+            let secret_copy = recent.secret.clone();
+            let name = recent.name.clone();
+            v_flex()
+                .gap_2()
+                .w_full()
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(p.primary)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .flex_wrap()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(
+                                    Icon::new(IconName::KeyRound)
+                                        .text_color(p.primary)
+                                        .size(px(16.)),
+                                )
+                                .child(
+                                    Label::new(format!("刚刚创建 · {name}"))
+                                        .id("recent-secret-title")
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    Label::new("完整密钥在本次运行期间保留在这里")
+                                        .id("recent-secret-note")
+                                        .text_size(px(11.))
+                                        .text_color(p.muted_fg),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("recent-secret-copy")
+                                        .small()
+                                        .primary()
+                                        .icon(IconName::Copy)
+                                        .label("复制完整密钥")
+                                        .on_click(cx.listener(move |_this, _, window, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                secret_copy.clone(),
+                                            ));
+                                            toast(
+                                                window,
+                                                NotificationType::Success,
+                                                "已复制完整虚拟密钥",
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("recent-secret-hide")
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::X)
+                                        .label("隐藏")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.recent_secret = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded_md()
+                        .bg(p.muted)
+                        .child(
+                            Label::new(recent.secret.clone())
+                                .id("recent-secret-value")
+                                .selectable(true)
+                                .text_size(px(12.))
+                                .font_family("Consolas")
+                                .text_color(p.foreground),
+                        ),
+                )
+                .into_any_element()
+        });
+
         let (key_count, active_count, requests, tokens, provider_count) = overview
             .as_ref()
             .map(|o| {
@@ -1218,6 +1326,7 @@ impl AppRoot {
                     .xsmall()
                     .ghost()
                     .icon(IconName::Eye)
+                    .label("查看")
                     .tooltip("查看完整虚拟密钥")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.view_key_async(id_view.clone(), name_view.clone(), cx);
@@ -1351,6 +1460,7 @@ impl AppRoot {
                 self.error.clone().filter(|_| !self.connected),
                 |element, message: String| element.child(inline_error(p, message)),
             )
+            .when_some(recent_card, |element, card| element.child(card))
             .child(stats)
             .child(chart_card)
             .child(keys_body)

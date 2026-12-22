@@ -308,7 +308,12 @@ impl KeyForm {
                         );
                         let root = this.root.clone();
                         let key_name = response.key.name.clone();
-                        root.update(cx, |root, cx| root.refresh(cx));
+                        let recent_name = key_name.clone();
+                        let recent_secret = secret.clone();
+                        root.update(cx, |root, cx| {
+                            root.set_recent_secret(recent_name, recent_secret);
+                            root.refresh(cx);
+                        });
                         open_secret_dialog(
                             window,
                             cx,
