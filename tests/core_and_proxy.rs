@@ -87,6 +87,12 @@ fn crypto_store_and_key_lifecycle() {
 
     let secret = store.get_provider_secret(&master, &provider.id).unwrap();
     assert_eq!(secret.api_key, upstream_key);
+    // Explicit user-initiated reveal returns the same plaintext and is audited.
+    assert_eq!(
+        store.reveal_provider_key(&master, &provider.id).unwrap(),
+        upstream_key
+    );
+    assert!(store.reveal_provider_key(&master, "prv_missing").is_err());
 
     let (key, key_secret) = store
         .create_virtual_key(
@@ -571,6 +577,19 @@ async fn proxy_end_to_end_with_mock_upstream() {
     let models_call = mock_state.last("models");
     assert_eq!(models_call["authorization"], "Bearer up_secret_1234");
     assert_eq!(models_call["x_test_header"], "abc");
+
+    // The configured upstream key can be viewed again through an audited endpoint.
+    let revealed_provider: SecretResponse = admin_post_empty(
+        &client,
+        &admin,
+        &token,
+        &format!("/providers/{}/reveal", provider.id),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(revealed_provider.secret, "up_secret_1234");
 
     // --- key A: temporary, soft budget 30 tokens, 5 rpm ---
     let response = admin_post(

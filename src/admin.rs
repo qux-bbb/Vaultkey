@@ -35,6 +35,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             patch(update_provider).delete(delete_provider),
         )
         .route("/admin/providers/{id}/test", post(test_provider_endpoint))
+        .route("/admin/providers/{id}/reveal", post(reveal_provider_key))
         .route("/admin/keys", get(list_keys).post(create_key))
         .route("/admin/keys/{id}", get(get_key))
         .route("/admin/keys/{id}/reveal", post(reveal_key))
@@ -184,6 +185,17 @@ async fn test_provider_endpoint(
     };
     let result = test_provider(&state.http, &secret).await;
     Json(result).into_response()
+}
+
+/// Explicitly reveal the saved upstream API key (audited in provider_access_log).
+async fn reveal_provider_key(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.store.reveal_provider_key(&state.master_key, &id) {
+        Ok(secret) => Json(SecretResponse { secret }).into_response(),
+        Err(e) => store_error(e),
+    }
 }
 
 // ---------------------------------------------------------------------------

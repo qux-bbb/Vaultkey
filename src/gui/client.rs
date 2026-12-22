@@ -158,6 +158,10 @@ impl AdminClient {
         self.post_empty(&format!("/providers/{id}/test"), "测试连接")
     }
 
+    pub fn reveal_provider_key(&self, id: &str) -> Result<SecretResponse, String> {
+        self.post_empty(&format!("/providers/{id}/reveal"), "查看上游 API key")
+    }
+
     pub fn create_key(&self, request: &CreateKeyRequest) -> Result<CreateKeyResponse, String> {
         self.post("/keys", request, "创建虚拟密钥")
     }

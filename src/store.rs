@@ -105,6 +105,14 @@ CREATE TABLE IF NOT EXISTS key_access_log (
     at       INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_access_key_time ON key_access_log(key_id, at);
+
+CREATE TABLE IF NOT EXISTS provider_access_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_id TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    at          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_provider_access_time ON provider_access_log(provider_id, at);
 "#;
 
 #[derive(Debug, Error)]
@@ -252,6 +260,28 @@ impl Store {
         let api_key = String::from_utf8(plain)
             .map_err(|_| StoreError::Internal("上游 key 解密结果不是有效文本".into()))?;
         Ok(ProviderSecret { view, api_key })
+    }
+
+    /// Decrypt an upstream API key for an explicit user-initiated reveal.
+    /// Every reveal is recorded in `provider_access_log`.
+    pub fn reveal_provider_key(&self, master: &MasterKey, id: &str) -> Result<String, StoreError> {
+        let conn = self.lock();
+        let cipher: Vec<u8> = conn
+            .query_row(
+                "SELECT api_key_cipher FROM provider WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("上游服务".into()))?;
+        let plain = master.decrypt(&cipher, &provider_aad(id))?;
+        let api_key = String::from_utf8(plain)
+            .map_err(|_| StoreError::Internal("上游 key 解密结果不是有效文本".into()))?;
+        conn.execute(
+            "INSERT INTO provider_access_log (provider_id, action, at) VALUES (?1, 'reveal', ?2)",
+            params![id, now_secs()],
+        )?;
+        Ok(api_key)
     }
 
     pub fn create_provider(

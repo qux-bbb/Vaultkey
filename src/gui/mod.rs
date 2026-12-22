@@ -619,6 +619,33 @@ impl AppRoot {
         .detach();
     }
 
+    fn view_provider_key_async(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        let config = self.config.clone();
+        let task = cx.background_executor().spawn(async move {
+            let client = api_client(&config)?;
+            client.reveal_provider_key(&id)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |_this, window, cx| match result {
+                Ok(response) => {
+                    open_secret_dialog(
+                        window,
+                        cx,
+                        response.secret,
+                        format!("上游 API key · {name}"),
+                        "这是该上游保存的真实 API key。请勿分享；Vaultkey 转发时会自动使用它。"
+                            .to_string(),
+                    );
+                }
+                Err(message) => {
+                    toast(window, NotificationType::Error, message, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn confirm_delete_provider(
         &mut self,
         id: String,
@@ -1642,6 +1669,8 @@ impl AppRoot {
                 let id_switch = provider.id.clone();
                 let id_test = provider.id.clone();
                 let name_test = provider.name.clone();
+                let id_view = provider.id.clone();
+                let name_view = provider.name.clone();
                 let id_delete = provider.id.clone();
                 let name_delete = provider.name.clone();
                 let testing = self.busy_provider.as_deref() == Some(provider.id.as_str());
@@ -1739,6 +1768,21 @@ impl AppRoot {
                             .justify_end()
                             .gap_2()
                             .child(
+                                Button::new(format!("provider-view-{}", provider.id))
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Eye)
+                                    .label("查看密钥")
+                                    .tooltip("查看保存的上游 API key")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.view_provider_key_async(
+                                            id_view.clone(),
+                                            name_view.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
                                 Button::new(format!("provider-test-{}", provider.id))
                                     .small()
                                     .outline()
@@ -1810,7 +1854,7 @@ impl AppRoot {
                     .child(Icon::new(IconName::ShieldCheck).text_color(p.success).size(px(15.)))
                     .child(
                         Label::new(
-                            "上游 API key 以 ChaCha20-Poly1305 加密保存，主密钥由系统凭据保护；列表只显示尾号。",
+                            "上游 API key 以 ChaCha20-Poly1305 加密保存，主密钥由系统凭据保护；列表只显示尾号，需要时可点「查看密钥」查看并复制。",
                         )
                         .text_size(px(12.))
                         .text_color(p.foreground),
