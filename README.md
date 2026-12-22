@@ -21,6 +21,7 @@
 - **自定义请求头**：在“附加请求头”里填 JSON，例如 OpenCode Go 的会话头 `{"x-opencode-session":"…"}`；测试连接与转发都会带上。
 - **桌面优先的进程模型**：GUI 自动拉起后台 `vaultkey serve`，关闭窗口后代理继续工作；在“接入与状态”页可手动停止后台；离线时可一键重新启动。
 - **界面主题切换**：侧边栏底部一键在深色 / 浅色主题之间切换，所有 GPUI Kit 控件同步变色；选择保存在数据目录的 `ui-settings.json`，重启后保留（首次默认深色）。
+- **界面语言切换**：侧边栏底部一键切换简体中文 / English，覆盖主界面、表单、弹框、通知提示与客户端连接错误；选择与主题一起保存在 `ui-settings.json`，重启后保留（首次默认中文）。上游返回的原始错误体、服务端校验 / 连接测试详情等透传信息仍保留服务端原文（当前为中文）。
 - **审计**：虚拟 key 的 create / reveal（复制与查看）/ rotate / revoke 写入 `key_access_log`；上游 key 的 reveal 写入 `provider_access_log`。
 
 ## 快速开始
@@ -87,6 +88,7 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 | `master.key` | Windows 上为 DPAPI 包裹后的主密钥 |
 | `admin.token` | 本地管理 API 令牌 |
 | `daemon.log` | GUI 拉起的后台代理日志 |
+| `ui-settings.json` | 界面主题与语言偏好（非敏感；缺失或损坏时使用默认值） |
 
 备份提示：只复制数据库到另一台机器并不能恢复上游 / 虚拟 key（主密钥不随数据库迁移）；丢失 Windows 账户或主密钥后上游 key 需要重新录入。
 
@@ -109,12 +111,14 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（5 项）覆盖：
+当前测试（7 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
+- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言偏好的保存与读取、默认值以及损坏配置文件降级。
+- `language_toggles_symmetrically`：中英文切换状态。
 
 ### 界面截图
 
@@ -125,6 +129,10 @@ cargo build
 | 浅色主题 |
 |---|
 | ![浅色主题](docs/screenshots/theme-light.png) |
+
+| 英文界面（浅色主题） |
+|---|
+| ![英文界面](docs/screenshots/language-en.png) |
 
 | 吊销确认 | 接入与状态 |
 |---|---|
@@ -149,7 +157,8 @@ src/
     mod.rs        GPUI Kit 应用根视图、侧边栏、密钥 / 上游 / 接入页
     forms.rs      新建密钥与上游表单对话框
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
-    prefs.rs      界面偏好（主题）的本地读写，不含任何密钥
+    i18n.rs       中英文文案选择（tr / tr_string）与当前界面语言
+    prefs.rs      界面偏好（主题、语言）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
 build.rs          把 assets/vaultkey.ico 嵌入 Windows 可执行文件

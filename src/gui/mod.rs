@@ -6,6 +6,7 @@
 
 mod client;
 mod forms;
+mod i18n;
 mod prefs;
 
 use std::sync::Arc;
@@ -39,6 +40,7 @@ use vaultkey::util::{format_local, thousands};
 
 use client::{Snapshot, api_client, load_snapshot};
 use forms::{KeyForm, ProviderForm};
+use i18n::{set_language, tr, tr_string};
 use prefs::UiPrefs;
 
 const WINDOW_WIDTH: f32 = 1320.;
@@ -56,6 +58,7 @@ const COL_ACTIONS: f32 = 214.;
 
 pub fn run_gui(config: AppConfig) -> Result<(), String> {
     let startup_prefs = UiPrefs::load(&config.data_dir);
+    set_language(startup_prefs.language);
     application()
         // `AllAssets` registers the full Lucide catalog; the smaller default
         // bundle leaves most of the icons used on our pages blank.
@@ -173,14 +176,14 @@ pub(crate) fn open_secret_dialog(
                         Button::new("secret-dialog-copy")
                             .primary()
                             .icon(IconName::Copy)
-                            .label("复制密钥")
+                            .label(tr("复制密钥", "Copy key"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(secret.clone()));
                             }),
                     )
                     .child(
                         Button::new("secret-dialog-close")
-                            .label("完成")
+                            .label(tr("完成", "Done"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
             })
@@ -189,11 +192,11 @@ pub(crate) fn open_secret_dialog(
 
 fn status_style(status: &str, p: Palette) -> (&'static str, Hsla) {
     match status {
-        "active" => ("运行中", p.success),
-        "exhausted" => ("预算用尽", p.warning),
-        "expired" => ("已过期", p.muted_fg),
-        "revoked" => ("已吊销", p.danger),
-        _ => ("未知", p.muted_fg),
+        "active" => (tr("运行中", "Active"), p.success),
+        "exhausted" => (tr("预算用尽", "Budget exhausted"), p.warning),
+        "expired" => (tr("已过期", "Expired"), p.muted_fg),
+        "revoked" => (tr("已吊销", "Revoked"), p.danger),
+        _ => (tr("未知", "Unknown"), p.muted_fg),
     }
 }
 
@@ -219,6 +222,14 @@ fn tag(p: Palette, text: impl Into<String>, color: Hsla) -> impl IntoElement {
         .text_color(color)
         .text_size(px(11.))
         .child(text.into())
+}
+
+pub(crate) fn provider_kind_display(kind: &str) -> &'static str {
+    match kind {
+        "deepseek" => "DeepSeek",
+        "opencode_go" => "OpenCode Go",
+        _ => tr("OpenAI 兼容", "OpenAI-compatible"),
+    }
 }
 
 fn stat_card(
@@ -348,6 +359,26 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// Switch the whole interface between Simplified Chinese and English and
+    /// persist the choice alongside the theme preference.
+    fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.language = self.prefs.language.toggled();
+        set_language(self.prefs.language);
+        if let Err(message) = self.prefs.save(&self.config.data_dir) {
+            toast(window, NotificationType::Error, message, cx);
+        }
+        toast(
+            window,
+            NotificationType::Success,
+            tr(
+                "界面语言已切换为中文",
+                "Interface language switched to English",
+            ),
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn set_recent_secret(&mut self, name: String, secret: String) {
         self.recent_secret = Some(RecentSecret { name, secret });
     }
@@ -397,7 +428,10 @@ impl AppRoot {
             toast(
                 window,
                 NotificationType::Warning,
-                "请先添加一个上游服务，再创建虚拟密钥",
+                tr(
+                    "请先添加一个上游服务，再创建虚拟密钥",
+                    "Add an upstream service first, then create a virtual key",
+                ),
                 cx,
             );
             return;
@@ -406,7 +440,10 @@ impl AppRoot {
         let providers = self.providers.clone();
         let form = cx.new(|cx| KeyForm::new(window, cx, root, providers));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("新建虚拟密钥").w(px(560.)).child(form.clone())
+            dialog
+                .title(tr("新建虚拟密钥", "New virtual key"))
+                .w(px(560.))
+                .child(form.clone())
         });
     }
 
@@ -419,9 +456,9 @@ impl AppRoot {
         let root = cx.entity();
         let config = self.config.clone();
         let title = if existing.is_some() {
-            "编辑上游服务"
+            tr("编辑上游服务", "Edit upstream service")
         } else {
-            "添加上游服务"
+            tr("添加上游服务", "Add upstream service")
         };
         let form = cx.new(|cx| ProviderForm::new(window, cx, root, config, existing));
         window.open_dialog(cx, move |dialog, _, _| {
@@ -445,7 +482,10 @@ impl AppRoot {
                     toast(
                         window,
                         NotificationType::Success,
-                        format!("已复制「{name}」到剪贴板"),
+                        tr_string(
+                            format!("已复制「{name}」到剪贴板"),
+                            format!("Copied “{name}” to clipboard"),
+                        ),
                         cx,
                     );
                 }
@@ -471,9 +511,12 @@ impl AppRoot {
                         window,
                         cx,
                         response.secret,
-                        format!("虚拟密钥 · {name}"),
-                        "这是保存在本机的完整密钥。点击下方按钮复制，或关闭后随时在列表里再次复制。"
-                            .to_string(),
+                        tr_string(format!("虚拟密钥 · {name}"), format!("Virtual key · {name}")),
+                        tr(
+                            "这是保存在本机的完整密钥。点击下方按钮复制，或关闭后随时在列表里再次复制。",
+                            "This full key is stored on this machine. Copy it below, or close this dialog and copy it again from the list at any time.",
+                        )
+                        .to_string(),
                     );
                 }
                 Err(message) => {
@@ -504,7 +547,7 @@ impl AppRoot {
                 .child(
                     Button::new("revoke-confirm")
                         .danger()
-                        .label("吊销")
+                        .label(tr("吊销", "Revoke"))
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let root = root_confirm.clone();
@@ -517,14 +560,19 @@ impl AppRoot {
                 )
                 .child(
                     Button::new("revoke-cancel")
-                        .label("取消")
+                        .label(tr("取消", "Cancel"))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 );
             dialog
-                .title("吊销虚拟密钥？")
+                .title(tr("吊销虚拟密钥？", "Revoke virtual key?"))
                 .child(
-                    Label::new(format!(
-                        "「{name_for_confirm}」将立即失效，使用它的客户端会收到 401。此操作不可撤销。"
+                    Label::new(tr_string(
+                        format!(
+                            "「{name_for_confirm}」将立即失效，使用它的客户端会收到 401。此操作不可撤销。"
+                        ),
+                        format!(
+                            "“{name_for_confirm}” will stop working immediately; clients using it will receive 401. This cannot be undone."
+                        ),
                     ))
                     .text_size(px(13.)),
                 )
@@ -545,7 +593,7 @@ impl AppRoot {
                     toast(
                         window,
                         NotificationType::Success,
-                        format!("已吊销「{name}」"),
+                        tr_string(format!("已吊销「{name}」"), format!("Revoked “{name}”")),
                         cx,
                     );
                     this.refresh(cx);
@@ -576,10 +624,17 @@ impl AppRoot {
                     toast(
                         window,
                         NotificationType::Success,
-                        format!(
-                            "已{}上游服务「{}」",
-                            if enabled { "启用" } else { "停用" },
-                            updated.name
+                        tr_string(
+                            format!(
+                                "已{}上游服务「{}」",
+                                if enabled { "启用" } else { "停用" },
+                                updated.name
+                            ),
+                            format!(
+                                "{} upstream service “{}”",
+                                if enabled { "Enabled" } else { "Disabled" },
+                                updated.name
+                            ),
                         ),
                         cx,
                     );
@@ -612,14 +667,24 @@ impl AppRoot {
                         let (kind, message) = if test.ok {
                             (
                                 NotificationType::Success,
-                                format!("「{name}」连接成功 · {} ms", test.latency_ms),
+                                tr_string(
+                                    format!("「{name}」连接成功 · {} ms", test.latency_ms),
+                                    format!(
+                                        "“{name}” connection succeeded · {} ms",
+                                        test.latency_ms
+                                    ),
+                                ),
                             )
                         } else {
+                            let detail = test
+                                .detail
+                                .clone()
+                                .unwrap_or_else(|| tr("未知错误", "Unknown error").to_string());
                             (
                                 NotificationType::Error,
-                                format!(
-                                    "「{name}」连接失败 · {}",
-                                    test.detail.clone().unwrap_or_else(|| "未知错误".into())
+                                tr_string(
+                                    format!("「{name}」连接失败 · {detail}"),
+                                    format!("“{name}” connection failed · {detail}"),
                                 ),
                             )
                         };
@@ -650,9 +715,15 @@ impl AppRoot {
                         window,
                         cx,
                         response.secret,
-                        format!("上游 API key · {name}"),
-                        "这是该上游保存的真实 API key。请勿分享；Vaultkey 转发时会自动使用它。"
-                            .to_string(),
+                        tr_string(
+                            format!("上游 API key · {name}"),
+                            format!("Upstream API key · {name}"),
+                        ),
+                        tr(
+                            "这是该上游保存的真实 API key。请勿分享；Vaultkey 转发时会自动使用它。",
+                            "This is the real API key saved for this upstream. Do not share it; Vaultkey applies it automatically when forwarding.",
+                        )
+                        .to_string(),
                     );
                 }
                 Err(message) => {
@@ -683,7 +754,7 @@ impl AppRoot {
                 .child(
                     Button::new("delete-provider-confirm")
                         .danger()
-                        .label("删除")
+                        .label(tr("删除", "Delete"))
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let root = root_confirm.clone();
@@ -696,14 +767,19 @@ impl AppRoot {
                 )
                 .child(
                     Button::new("delete-provider-cancel")
-                        .label("取消")
+                        .label(tr("取消", "Cancel"))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 );
             dialog
-                .title("删除上游服务？")
+                .title(tr("删除上游服务？", "Delete upstream service?"))
                 .child(
-                    Label::new(format!(
-                        "将删除「{name_for_confirm}」及其保存的 API key。仍有虚拟密钥绑定时无法删除。"
+                    Label::new(tr_string(
+                        format!(
+                            "将删除「{name_for_confirm}」及其保存的 API key。仍有虚拟密钥绑定时无法删除。"
+                        ),
+                        format!(
+                            "This deletes “{name_for_confirm}” and its saved API key. It cannot be deleted while any virtual key is still bound to it."
+                        ),
                     ))
                     .text_size(px(13.)),
                 )
@@ -725,7 +801,10 @@ impl AppRoot {
                     toast(
                         window,
                         NotificationType::Success,
-                        format!("已删除上游服务「{name}」"),
+                        tr_string(
+                            format!("已删除上游服务「{name}」"),
+                            format!("Deleted upstream service “{name}”"),
+                        ),
                         cx,
                     );
                     this.refresh(cx);
@@ -748,7 +827,7 @@ impl AppRoot {
                 .child(
                     Button::new("stop-daemon-confirm")
                         .danger()
-                        .label("停止后台代理")
+                        .label(tr("停止后台代理", "Stop background proxy"))
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let root = root_confirm.clone();
@@ -759,15 +838,16 @@ impl AppRoot {
                 )
                 .child(
                     Button::new("stop-daemon-cancel")
-                        .label("取消")
+                        .label(tr("取消", "Cancel"))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 );
             dialog
-                .title("停止后台代理？")
+                .title(tr("停止后台代理？", "Stop background proxy?"))
                 .child(
-                    Label::new(
+                    Label::new(tr(
                         "停止后本机代理立即下线，正在使用虚拟密钥的客户端将无法请求。关闭窗口本身不会停止代理。",
-                    )
+                        "The local proxy goes offline immediately and clients using virtual keys can no longer send requests. Closing the window alone does not stop it.",
+                    ))
                     .text_size(px(13.)),
                 )
                 .footer(footer)
@@ -797,7 +877,10 @@ impl AppRoot {
                     toast(
                         window,
                         NotificationType::Success,
-                        "后台代理已停止；转发端口已关闭",
+                        tr(
+                            "后台代理已停止；转发端口已关闭",
+                            "Background proxy stopped; forwarding ports are closed",
+                        ),
                         cx,
                     );
                     cx.notify();
@@ -841,10 +924,10 @@ impl AppRoot {
         let p = palette(cx);
         let page = self.page;
 
-        let nav = SidebarGroup::new("工作台").child(
+        let nav = SidebarGroup::new(tr("工作台", "Workspace")).child(
             SidebarMenu::new()
                 .child(
-                    SidebarMenuItem::new("密钥")
+                    SidebarMenuItem::new(tr("密钥", "Keys"))
                         .icon(IconName::KeyRound)
                         .active(page == Page::Keys)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -853,7 +936,7 @@ impl AppRoot {
                         })),
                 )
                 .child(
-                    SidebarMenuItem::new("上游服务")
+                    SidebarMenuItem::new(tr("上游服务", "Upstreams"))
                         .icon(IconName::Server)
                         .active(page == Page::Providers)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -862,7 +945,7 @@ impl AppRoot {
                         })),
                 )
                 .child(
-                    SidebarMenuItem::new("接入与状态")
+                    SidebarMenuItem::new(tr("接入与状态", "Connect & status"))
                         .icon(IconName::PlugZap)
                         .active(page == Page::Guide)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -891,7 +974,7 @@ impl AppRoot {
                                 .font_weight(FontWeight::BOLD),
                         )
                         .child(
-                            Label::new("本地 AI 密钥保险库")
+                            Label::new(tr("本地 AI 密钥保险库", "Local AI key vault"))
                                 .text_size(px(11.))
                                 .text_color(p.muted_fg),
                         ),
@@ -899,17 +982,29 @@ impl AppRoot {
         );
 
         let (icon, color, status_text) = if self.connected {
-            (IconName::CircleCheck, p.success, "后台代理运行中")
+            (
+                IconName::CircleCheck,
+                p.success,
+                tr("后台代理运行中", "Background proxy running"),
+            )
         } else if self.loading {
-            (IconName::LoaderCircle, p.warning, "正在启动后台代理…")
+            (
+                IconName::LoaderCircle,
+                p.warning,
+                tr("正在启动后台代理…", "Starting background proxy…"),
+            )
         } else {
-            (IconName::CircleAlert, p.danger, "后台代理未连接")
+            (
+                IconName::CircleAlert,
+                p.danger,
+                tr("后台代理未连接", "Background proxy not connected"),
+            )
         };
 
         let theme_label = if self.prefs.theme.is_dark() {
-            "切换到浅色主题"
+            tr("切换到浅色主题", "Switch to light theme")
         } else {
-            "切换到深色主题"
+            tr("切换到深色主题", "Switch to dark theme")
         };
         let theme_switch = Button::new("sidebar-theme-toggle")
             .small()
@@ -920,18 +1015,28 @@ impl AppRoot {
                 IconName::Moon
             })
             .label(if self.prefs.theme.is_dark() {
-                "浅色"
+                tr("浅色", "Light")
             } else {
-                "深色"
+                tr("深色", "Dark")
             })
             .tooltip(theme_label)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)));
+        let language_switch = Button::new("sidebar-language-toggle")
+            .small()
+            .outline()
+            .icon(IconName::Languages)
+            .label(tr("English", "中文"))
+            .tooltip(tr("切换到英文界面", "Switch to Chinese interface"))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_language(window, cx)));
 
         let footer = SidebarFooter::new().child(
             v_flex()
                 .gap_2()
                 .w_full()
-                .child(theme_switch)
+                .child(h_flex().gap_2().w_full().children([
+                    theme_switch.into_any_element(),
+                    language_switch.into_any_element(),
+                ]))
                 .child(
                     h_flex()
                         .gap_2()
@@ -944,9 +1049,15 @@ impl AppRoot {
                         ),
                 )
                 .child(
-                    Label::new(format!(
-                        "转发 :{}  ·  管理 :{}",
-                        self.config.proxy_port, self.config.admin_port
+                    Label::new(tr_string(
+                        format!(
+                            "转发 :{}  ·  管理 :{}",
+                            self.config.proxy_port, self.config.admin_port
+                        ),
+                        format!(
+                            "Proxy :{}  ·  Admin :{}",
+                            self.config.proxy_port, self.config.admin_port
+                        ),
                     ))
                     .text_size(px(10.))
                     .text_color(p.muted_fg),
@@ -982,9 +1093,9 @@ impl AppRoot {
     fn render_offline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let title = if self.loading {
-            "正在启动后台代理…"
+            tr("正在启动后台代理…", "Starting background proxy…")
         } else {
-            "后台代理未连接"
+            tr("后台代理未连接", "Background proxy not connected")
         };
         v_flex()
             .size_full()
@@ -1007,7 +1118,10 @@ impl AppRoot {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                Label::new("桌面界面通过本机回环地址连接后台代理（vaultkey serve）。")
+                Label::new(tr(
+                    "桌面界面通过本机回环地址连接后台代理（vaultkey serve）。",
+                    "The desktop interface connects to the background proxy (vaultkey serve) over the local loopback address.",
+                ))
                     .text_size(px(13.))
                     .text_color(p.muted_fg),
             )
@@ -1031,9 +1145,9 @@ impl AppRoot {
                     .primary()
                     .icon(IconName::RefreshCw)
                     .label(if self.loading {
-                        "正在启动…"
+                        tr("正在启动…", "Starting…")
                     } else {
-                        "启动后台代理"
+                        tr("启动后台代理", "Start background proxy")
                     })
                     .loading(self.loading)
                     .disabled(self.loading)
@@ -1054,14 +1168,15 @@ impl AppRoot {
                 v_flex()
                     .gap_1()
                     .child(
-                        Label::new("虚拟密钥")
+                        Label::new(tr("虚拟密钥", "Virtual keys"))
                             .text_size(px(26.))
                             .font_weight(FontWeight::BOLD),
                     )
                     .child(
-                        Label::new(
+                        Label::new(tr(
                             "为不同用途签发独立 key：随时可复制、可设有效期与预算，也可一键吊销。",
-                        )
+                            "Issue a separate key for each use: copy it anytime, set expiry and limits, or revoke it in one click.",
+                        ))
                         .text_size(px(13.))
                         .text_color(p.muted_fg),
                     ),
@@ -1073,7 +1188,7 @@ impl AppRoot {
                         Button::new("keys-refresh")
                             .ghost()
                             .icon(IconName::RefreshCw)
-                            .label("刷新")
+                            .label(tr("刷新", "Refresh"))
                             .loading(self.loading)
                             .disabled(self.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -1082,7 +1197,7 @@ impl AppRoot {
                         Button::new("keys-new")
                             .primary()
                             .icon(IconName::Plus)
-                            .label("新建密钥")
+                            .label(tr("新建密钥", "New key"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_create_key_dialog(window, cx)
                             })),
@@ -1117,16 +1232,22 @@ impl AppRoot {
                                         .size(px(16.)),
                                 )
                                 .child(
-                                    Label::new(format!("刚刚创建 · {name}"))
-                                        .id("recent-secret-title")
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD),
+                                    Label::new(tr_string(
+                                        format!("刚刚创建 · {name}"),
+                                        format!("Just created · {name}"),
+                                    ))
+                                    .id("recent-secret-title")
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .child(
-                                    Label::new("完整密钥在本次运行期间保留在这里")
-                                        .id("recent-secret-note")
-                                        .text_size(px(11.))
-                                        .text_color(p.muted_fg),
+                                    Label::new(tr(
+                                        "完整密钥在本次运行期间保留在这里",
+                                        "The full key stays here for this session",
+                                    ))
+                                    .id("recent-secret-note")
+                                    .text_size(px(11.))
+                                    .text_color(p.muted_fg),
                                 ),
                         )
                         .child(
@@ -1137,7 +1258,7 @@ impl AppRoot {
                                         .small()
                                         .primary()
                                         .icon(IconName::Copy)
-                                        .label("复制完整密钥")
+                                        .label(tr("复制完整密钥", "Copy full key"))
                                         .on_click(cx.listener(move |_this, _, window, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 secret_copy.clone(),
@@ -1145,7 +1266,10 @@ impl AppRoot {
                                             toast(
                                                 window,
                                                 NotificationType::Success,
-                                                "已复制完整虚拟密钥",
+                                                tr(
+                                                    "已复制完整虚拟密钥",
+                                                    "Copied the full virtual key",
+                                                ),
                                                 cx,
                                             );
                                         })),
@@ -1155,7 +1279,7 @@ impl AppRoot {
                                         .small()
                                         .ghost()
                                         .icon(IconName::X)
-                                        .label("隐藏")
+                                        .label(tr("隐藏", "Hide"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.recent_secret = None;
                                             cx.notify();
@@ -1198,20 +1322,32 @@ impl AppRoot {
         let stats = h_flex().gap_3().items_stretch().children([
             stat_card(
                 p,
-                "活跃密钥",
+                tr("活跃密钥", "Active keys"),
                 format!("{active_count} / {key_count}"),
-                "活跃 / 全部",
+                tr("活跃 / 全部", "Active / total"),
             )
             .into_any_element(),
-            stat_card(p, "累计请求", thousands(requests), "经过本机代理的请求").into_any_element(),
             stat_card(
                 p,
-                "累计 Token",
-                thousands(tokens),
-                "按上游返回的 usage 累计",
+                tr("累计请求", "Total requests"),
+                thousands(requests),
+                tr("经过本机代理的请求", "Requests through the local proxy"),
             )
             .into_any_element(),
-            stat_card(p, "上游服务", provider_count.to_string(), "已配置的上游").into_any_element(),
+            stat_card(
+                p,
+                tr("累计 Token", "Total tokens"),
+                thousands(tokens),
+                tr("按上游返回的 usage 累计", "Summed from upstream usage"),
+            )
+            .into_any_element(),
+            stat_card(
+                p,
+                tr("上游服务", "Upstreams"),
+                provider_count.to_string(),
+                tr("已配置的上游", "Configured services"),
+            )
+            .into_any_element(),
         ]);
 
         let total_14d: i64 = self.daily.iter().map(|d| d.total_tokens).sum();
@@ -1253,9 +1389,10 @@ impl AppRoot {
                 .items_center()
                 .justify_center()
                 .child(
-                    Label::new(
+                    Label::new(tr(
                         "暂无用量：让客户端通过本机代理发起请求后，这里会显示每日 token 趋势。",
-                    )
+                        "No usage yet: once clients send requests through the local proxy, daily token trends appear here.",
+                    ))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
                 )
@@ -1272,14 +1409,17 @@ impl AppRoot {
                     .justify_between()
                     .items_center()
                     .child(
-                        Label::new("近 14 天 Token 用量")
+                        Label::new(tr("近 14 天 Token 用量", "Token usage · last 14 days"))
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        Label::new(format!("合计 {} tokens", thousands(total_14d)))
-                            .text_size(px(11.))
-                            .text_color(p.muted_fg),
+                        Label::new(tr_string(
+                            format!("合计 {} tokens", thousands(total_14d)),
+                            format!("{} tokens total", thousands(total_14d)),
+                        ))
+                        .text_size(px(11.))
+                        .text_color(p.muted_fg),
                     ),
             )
             .child(chart_body);
@@ -1301,9 +1441,15 @@ impl AppRoot {
                                         .with_variant(EmptyMediaVariant::Icon)
                                         .child(Icon::new(IconName::KeyRound)),
                                 )
-                                .title(EmptyTitle::new().child("还没有虚拟密钥"))
+                                .title(EmptyTitle::new().child(tr(
+                                    "还没有虚拟密钥",
+                                    "No virtual keys yet",
+                                )))
                                 .description(EmptyDescription::new().child(
-                                    "创建一个虚拟 key，用它替代上游 API key 发起请求；随时可以再复制。",
+                                    tr(
+                                        "创建一个虚拟 key，用它替代上游 API key 发起请求；随时可以再复制。",
+                                        "Create a virtual key to use in place of an upstream API key; you can copy it again at any time.",
+                                    ),
                                 )),
                         )
                         .content(
@@ -1315,7 +1461,7 @@ impl AppRoot {
                                     Button::new("empty-new-key")
                                         .primary()
                                         .icon(IconName::Plus)
-                                        .label("新建密钥")
+                                        .label(tr("新建密钥", "New key"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_create_key_dialog(window, cx)
                                         })),
@@ -1332,12 +1478,20 @@ impl AppRoot {
                 .bg(p.muted)
                 .text_size(px(11.))
                 .text_color(p.muted_fg)
-                .child(div().w(px(COL_NAME)).child("名称 / 前缀"))
-                .child(div().w(px(COL_PROVIDER)).child("上游"))
-                .child(div().w(px(COL_STATUS)).child("状态"))
-                .child(div().w(px(COL_EXPIRY)).child("有效期 / 上限"))
-                .child(div().flex_1().min_w(px(0.)).child("用量"))
-                .child(div().w(px(COL_ACTIONS)).child("操作"));
+                .child(
+                    div()
+                        .w(px(COL_NAME))
+                        .child(tr("名称 / 前缀", "Name / prefix")),
+                )
+                .child(div().w(px(COL_PROVIDER)).child(tr("上游", "Upstream")))
+                .child(div().w(px(COL_STATUS)).child(tr("状态", "Status")))
+                .child(
+                    div()
+                        .w(px(COL_EXPIRY))
+                        .child(tr("有效期 / 上限", "Expiry / limits")),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(tr("用量", "Usage")))
+                .child(div().w(px(COL_ACTIONS)).child(tr("操作", "Actions")));
 
             let rows = self.keys.iter().map(|key| {
                 let id_copy = key.id.clone();
@@ -1348,32 +1502,52 @@ impl AppRoot {
                 let name_revoke = key.name.clone();
 
                 let expiry = match key.expires_at {
-                    Some(ts) => format!("到期 {}", format_local(ts, "%m-%d %H:%M")),
-                    None => "永久有效".to_string(),
+                    Some(ts) => tr_string(
+                        format!("到期 {}", format_local(ts, "%m-%d %H:%M")),
+                        format!("Expires {}", format_local(ts, "%m-%d %H:%M")),
+                    ),
+                    None => tr("永久有效", "Never expires").to_string(),
                 };
                 let mut limit_bits: Vec<String> = Vec::new();
                 if let Some(max) = key.limits.max_tokens_total {
                     limit_bits.push(format!("≤ {} tokens", thousands(max)));
                 }
                 if let Some(rpm) = key.limits.max_requests_per_min {
-                    limit_bits.push(format!("≤ {rpm} 次/分"));
+                    limit_bits.push(tr_string(
+                        format!("≤ {rpm} 次/分"),
+                        format!("≤ {rpm} req/min"),
+                    ));
                 }
                 let limit_text = if limit_bits.is_empty() {
-                    "无预算上限".to_string()
+                    tr("无预算上限", "No limits").to_string()
                 } else {
                     limit_bits.join(" · ")
                 };
 
-                let usage_sub = format!(
-                    "入 {} · 出 {} · {} 次请求",
-                    thousands(key.usage.input_tokens),
-                    thousands(key.usage.output_tokens),
-                    thousands(key.usage.requests)
+                let usage_sub = tr_string(
+                    format!(
+                        "入 {} · 出 {} · {} 次请求",
+                        thousands(key.usage.input_tokens),
+                        thousands(key.usage.output_tokens),
+                        thousands(key.usage.requests)
+                    ),
+                    format!(
+                        "In {} · Out {} · {} requests",
+                        thousands(key.usage.input_tokens),
+                        thousands(key.usage.output_tokens),
+                        thousands(key.usage.requests)
+                    ),
                 );
                 let missing_text = if key.usage.missing_usage_requests > 0 {
-                    format!(
-                        "{} 次请求没有 usage 数据（未计入 token）",
-                        key.usage.missing_usage_requests
+                    tr_string(
+                        format!(
+                            "{} 次请求没有 usage 数据（未计入 token）",
+                            key.usage.missing_usage_requests
+                        ),
+                        format!(
+                            "{} requests had no usage data (not counted as tokens)",
+                            key.usage.missing_usage_requests
+                        ),
                     )
                 } else {
                     String::new()
@@ -1383,8 +1557,8 @@ impl AppRoot {
                     .xsmall()
                     .outline()
                     .icon(IconName::Copy)
-                    .label("复制")
-                    .tooltip("复制完整虚拟密钥")
+                    .label(tr("复制", "Copy"))
+                    .tooltip(tr("复制完整虚拟密钥", "Copy the full virtual key"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.copy_key_async(id_copy.clone(), name_copy.clone(), cx);
                     }));
@@ -1392,8 +1566,8 @@ impl AppRoot {
                     .xsmall()
                     .ghost()
                     .icon(IconName::Eye)
-                    .label("查看")
-                    .tooltip("查看完整虚拟密钥")
+                    .label(tr("查看", "View"))
+                    .tooltip(tr("查看完整虚拟密钥", "View the full virtual key"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.view_key_async(id_view.clone(), name_view.clone(), cx);
                     }));
@@ -1401,7 +1575,7 @@ impl AppRoot {
                     .xsmall()
                     .danger()
                     .outline()
-                    .label("吊销")
+                    .label(tr("吊销", "Revoke"))
                     .disabled(key.status == "revoked")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.confirm_revoke(id_revoke.clone(), name_revoke.clone(), window, cx);
@@ -1417,7 +1591,7 @@ impl AppRoot {
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when(key.temporary, |element| {
-                        element.child(tag(p, "临时", p.warning))
+                        element.child(tag(p, tr("临时", "Temp"), p.warning))
                     });
 
                 h_flex()
@@ -1531,9 +1705,10 @@ impl AppRoot {
             .child(chart_card)
             .child(keys_body)
             .child(
-                Label::new(
+                Label::new(tr(
                     "只统计经过 Vaultkey 本机代理的流量。上游未返回 usage 的请求会标注为缺少用量，不按 0 混淆。",
-                )
+                    "Only traffic through the Vaultkey local proxy is counted. Requests where the upstream omits usage are flagged as missing, not treated as zero.",
+                ))
                 .text_size(px(11.))
                 .text_color(p.muted_fg),
             )
@@ -1552,12 +1727,15 @@ impl AppRoot {
                 v_flex()
                     .gap_1()
                     .child(
-                        Label::new("上游服务")
+                        Label::new(tr("上游服务", "Upstreams"))
                             .text_size(px(26.))
                             .font_weight(FontWeight::BOLD),
                     )
                     .child(
-                        Label::new("保存各家模型的真实 API key，并用测试连接确认它当前可用。")
+                        Label::new(tr(
+                            "保存各家模型的真实 API key，并用测试连接确认它当前可用。",
+                            "Store the real API key for each provider and confirm it works with a connection test.",
+                        ))
                             .text_size(px(13.))
                             .text_color(p.muted_fg),
                     ),
@@ -1569,7 +1747,7 @@ impl AppRoot {
                         Button::new("providers-refresh")
                             .ghost()
                             .icon(IconName::RefreshCw)
-                            .label("刷新")
+                            .label(tr("刷新", "Refresh"))
                             .loading(self.loading)
                             .disabled(self.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -1578,7 +1756,7 @@ impl AppRoot {
                         Button::new("providers-new")
                             .primary()
                             .icon(IconName::Plus)
-                            .label("添加上游服务")
+                            .label(tr("添加上游服务", "Add upstream"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_provider_dialog(None, window, cx)
                             })),
@@ -1588,11 +1766,20 @@ impl AppRoot {
         let test_panel = self.test_result.clone().map(|(name, test)| {
             let color = if test.ok { p.success } else { p.danger };
             let heading = if test.ok {
-                format!("「{name}」连接成功 · {} ms", test.latency_ms)
+                tr_string(
+                    format!("「{name}」连接成功 · {} ms", test.latency_ms),
+                    format!("“{name}” connection succeeded · {} ms", test.latency_ms),
+                )
             } else {
-                format!(
-                    "「{name}」连接失败 · {}",
-                    test.category.clone().unwrap_or_else(|| "error".into())
+                tr_string(
+                    format!(
+                        "「{name}」连接失败 · {}",
+                        test.category.clone().unwrap_or_else(|| "error".into())
+                    ),
+                    format!(
+                        "“{name}” connection failed · {}",
+                        test.category.clone().unwrap_or_else(|| "error".into())
+                    ),
                 )
             };
             let raw = test.raw.clone().filter(|r| !r.trim().is_empty());
@@ -1634,7 +1821,7 @@ impl AppRoot {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::X)
-                                .tooltip("关闭测试结果")
+                                .tooltip(tr("关闭测试结果", "Close test result"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.test_result = None;
                                     cx.notify();
@@ -1681,9 +1868,15 @@ impl AppRoot {
                                         .with_variant(EmptyMediaVariant::Icon)
                                         .child(Icon::new(IconName::Server)),
                                 )
-                                .title(EmptyTitle::new().child("还没有上游服务"))
+                                .title(EmptyTitle::new().child(tr(
+                                    "还没有上游服务",
+                                    "No upstream services yet",
+                                )))
                                 .description(EmptyDescription::new().child(
-                                    "先添加一个 DeepSeek 或 OpenAI 兼容的上游，Vaultkey 会加密保存真实 API key。",
+                                    tr(
+                                        "先添加一个 DeepSeek 或 OpenAI 兼容的上游，Vaultkey 会加密保存真实 API key。",
+                                        "Add a DeepSeek or OpenAI-compatible upstream first; Vaultkey stores the real API key encrypted.",
+                                    ),
                                 )),
                         )
                         .content(
@@ -1695,7 +1888,7 @@ impl AppRoot {
                                     Button::new("empty-add-provider")
                                         .primary()
                                         .icon(IconName::Plus)
-                                        .label("添加上游服务")
+                                        .label(tr("添加上游服务", "Add upstream"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_provider_dialog(None, window, cx)
                                         })),
@@ -1718,22 +1911,28 @@ impl AppRoot {
                 let enabled_switch = Switch::new(format!("provider-toggle-{}", provider.id))
                     .checked(provider.enabled)
                     .label(if provider.enabled {
-                        "已启用"
+                        tr("已启用", "Enabled")
                     } else {
-                        "已停用"
+                        tr("已停用", "Disabled")
                     })
                     .on_change(cx.listener(move |this, checked, _, cx| {
                         this.set_provider_enabled(id_switch.clone(), *checked, cx);
                     }));
 
                 let mut facts: Vec<gpui_kit::AnyElement> = vec![
-                    Label::new(format!("API key：{}", provider.key_hint))
-                        .text_size(px(11.))
-                        .text_color(p.muted_fg)
-                        .into_any_element(),
+                    Label::new(tr_string(
+                        format!("API key：{}", provider.key_hint),
+                        format!("API key: {}", provider.key_hint),
+                    ))
+                    .text_size(px(11.))
+                    .text_color(p.muted_fg)
+                    .into_any_element(),
                     Label::new(match provider.default_model.as_deref() {
-                        Some(model) => format!("默认模型：{model}"),
-                        None => "默认模型：未设置".to_string(),
+                        Some(model) => tr_string(
+                            format!("默认模型：{model}"),
+                            format!("Default model: {model}"),
+                        ),
+                        None => tr("默认模型：未设置", "Default model: not set").to_string(),
                     })
                     .text_size(px(11.))
                     .text_color(p.muted_fg)
@@ -1741,14 +1940,25 @@ impl AppRoot {
                 ];
                 if !provider.extra_headers.is_empty() {
                     facts.push(
-                        Label::new(format!(
-                            "附加请求头：{}",
-                            provider
-                                .extra_headers
-                                .keys()
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join("、")
+                        Label::new(tr_string(
+                            format!(
+                                "附加请求头：{}",
+                                provider
+                                    .extra_headers
+                                    .keys()
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("、")
+                            ),
+                            format!(
+                                "Extra headers: {}",
+                                provider
+                                    .extra_headers
+                                    .keys()
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
                         ))
                         .text_size(px(11.))
                         .text_color(p.muted_fg)
@@ -1756,7 +1966,14 @@ impl AppRoot {
                     );
                 }
                 if !provider.inject_stream_usage {
-                    facts.push(tag(p, "流式不注入 usage", p.warning).into_any_element());
+                    facts.push(
+                        tag(
+                            p,
+                            tr("流式不注入 usage", "No usage injection on streams"),
+                            p.warning,
+                        )
+                        .into_any_element(),
+                    );
                 }
 
                 v_flex()
@@ -1784,13 +2001,9 @@ impl AppRoot {
                                             .text_size(px(15.))
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
-                                    .child(tag(
-                                        p,
-                                        vaultkey::models::provider_kind_label(&provider.kind),
-                                        p.primary,
-                                    ))
+                                    .child(tag(p, provider_kind_display(&provider.kind), p.primary))
                                     .when(!provider.enabled, |element| {
-                                        element.child(tag(p, "已停用", p.muted_fg))
+                                        element.child(tag(p, tr("已停用", "Disabled"), p.muted_fg))
                                     }),
                             )
                             .child(enabled_switch),
@@ -1811,8 +2024,11 @@ impl AppRoot {
                                     .small()
                                     .ghost()
                                     .icon(IconName::Eye)
-                                    .label("查看密钥")
-                                    .tooltip("查看保存的上游 API key")
+                                    .label(tr("查看密钥", "View key"))
+                                    .tooltip(tr(
+                                        "查看保存的上游 API key",
+                                        "View the stored upstream API key",
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.view_provider_key_async(
                                             id_view.clone(),
@@ -1827,9 +2043,9 @@ impl AppRoot {
                                     .outline()
                                     .icon(IconName::PlugZap)
                                     .label(if testing {
-                                        "测试中…"
+                                        tr("测试中…", "Testing…")
                                     } else {
-                                        "测试连接"
+                                        tr("测试连接", "Test connection")
                                     })
                                     .loading(testing)
                                     .disabled(testing)
@@ -1846,7 +2062,7 @@ impl AppRoot {
                                     .small()
                                     .ghost()
                                     .icon(IconName::SquarePen)
-                                    .label("编辑")
+                                    .label(tr("编辑", "Edit"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_provider_dialog(
                                             Some(existing_edit.clone()),
@@ -1861,7 +2077,7 @@ impl AppRoot {
                                     .danger()
                                     .outline()
                                     .icon(IconName::Trash)
-                                    .label("删除")
+                                    .label(tr("删除", "Delete"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.confirm_delete_provider(
                                             id_delete.clone(),
@@ -1892,9 +2108,10 @@ impl AppRoot {
                     .bg(p.muted)
                     .child(Icon::new(IconName::ShieldCheck).text_color(p.success).size(px(15.)))
                     .child(
-                        Label::new(
+                        Label::new(tr(
                             "上游 API key 以 ChaCha20-Poly1305 加密保存，主密钥由系统凭据保护；列表只显示尾号，需要时可点「查看密钥」查看并复制。",
-                        )
+                            "Upstream keys are encrypted with ChaCha20-Poly1305 and protected by system credentials. Only key tails are shown; click “View key” to reveal and copy.",
+                        ))
                         .text_size(px(12.))
                         .text_color(p.foreground),
                     ),
@@ -1906,9 +2123,10 @@ impl AppRoot {
             .when_some(test_panel, |element, panel| element.child(panel))
             .child(providers_body)
             .child(
-                Label::new(
+                Label::new(tr(
                     "Base URL 请填写到版本前缀（例如 https://api.deepseek.com/v1）。测试会优先请求 /models，失败时以默认模型发一条 max_tokens=1 的最小 Chat 请求。",
-                )
+                    "Use a Base URL including the version prefix (for example https://api.deepseek.com/v1). Tests try /models first, then fall back to a minimal Chat request (max_tokens=1) with the default model.",
+                ))
                 .text_size(px(11.))
                 .text_color(p.muted_fg),
             )
@@ -1921,21 +2139,27 @@ impl AppRoot {
         let p = palette(cx);
         let overview = self.overview.clone();
         let proxy_base = format!("{}/v1", self.config.proxy_url());
-        let curl_example = format!(
-            "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-chat\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
+        let curl_example = tr_string(
+            format!(
+                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-chat\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
+            ),
+            format!(
+                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-chat\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}'"
+            ),
         );
 
         let header = v_flex()
             .gap_1()
             .child(
-                Label::new("接入与状态")
+                Label::new(tr("接入与状态", "Connect & status"))
                     .text_size(px(26.))
                     .font_weight(FontWeight::BOLD),
             )
             .child(
-                Label::new(
+                Label::new(tr(
                     "把任何 OpenAI 兼容客户端的 Base URL 指向本机，用虚拟密钥替代真实 API key。",
-                )
+                    "Point any OpenAI-compatible client's Base URL at this machine and use a virtual key instead of the real API key.",
+                ))
                 .text_size(px(13.))
                 .text_color(p.muted_fg),
             );
@@ -1951,7 +2175,7 @@ impl AppRoot {
             .border_color(p.border)
             .w_full()
             .child(
-                Label::new("1 · 代理地址")
+                Label::new(tr("1 · 代理地址", "1 · Proxy URL"))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
             )
@@ -1977,7 +2201,7 @@ impl AppRoot {
                         Button::new("copy-base-url")
                             .outline()
                             .icon(IconName::Copy)
-                            .label("复制 Base URL")
+                            .label(tr("复制 Base URL", "Copy Base URL"))
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_base.clone(),
@@ -1985,19 +2209,22 @@ impl AppRoot {
                                 toast(
                                     window,
                                     NotificationType::Success,
-                                    "Base URL 已复制到剪贴板",
+                                    tr("Base URL 已复制到剪贴板", "Base URL copied to clipboard"),
                                     cx,
                                 );
                             })),
                     ),
             )
             .child(
-                Label::new("API Key 一栏填写在「密钥」页创建的虚拟密钥（vk_ 开头）。真实上游 key 只保存在 Vaultkey 里，客户端永远看不到。")
+                    Label::new(tr(
+                        "API Key 一栏填写在「密钥」页创建的虚拟密钥（vk_ 开头）。真实上游 key 只保存在 Vaultkey 里，客户端永远看不到。",
+                        "Put a virtual key created on the Keys page (starting with vk_) in the API Key field. The real upstream key stays in Vaultkey and is never exposed to clients.",
+                    ))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
             )
             .child(
-                Label::new("2 · 调用示例")
+                Label::new(tr("2 · 调用示例", "2 · Example request"))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
             )
@@ -2025,7 +2252,7 @@ impl AppRoot {
                             .ghost()
                             .small()
                             .icon(IconName::Copy)
-                            .label("复制")
+                            .label(tr("复制", "Copy"))
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_curl.clone(),
@@ -2033,14 +2260,20 @@ impl AppRoot {
                                 toast(
                                     window,
                                     NotificationType::Success,
-                                    "调用示例已复制到剪贴板",
+                                    tr(
+                                        "调用示例已复制到剪贴板",
+                                        "Example copied to clipboard",
+                                    ),
                                     cx,
                                 );
                             })),
                     ),
             )
             .child(
-                Label::new("当前版本支持 POST /v1/chat/completions（流式与非流式）以及 GET /v1/models 透传；Anthropic / Gemini 原生协议暂不在此范围。")
+                Label::new(tr(
+                    "当前版本支持 POST /v1/chat/completions（流式与非流式）以及 GET /v1/models 透传；Anthropic / Gemini 原生协议暂不在此范围。",
+                    "This version supports POST /v1/chat/completions (streaming and non-streaming) and GET /v1/models passthrough; native Anthropic / Gemini protocols are not in scope yet.",
+                ))
                     .text_size(px(11.))
                     .text_color(p.muted_fg),
             );
@@ -2048,9 +2281,17 @@ impl AppRoot {
         let protection_label = overview
             .as_ref()
             .map(|o| match o.key_protection.as_str() {
-                "windows-dpapi" => "Windows DPAPI（绑定当前用户）".to_string(),
-                "file-0600" => "本地主密钥文件（0600，降级模式）".to_string(),
-                "memory" => "仅内存（测试）".to_string(),
+                "windows-dpapi" => tr(
+                    "Windows DPAPI（绑定当前用户）",
+                    "Windows DPAPI (current user)",
+                )
+                .to_string(),
+                "file-0600" => tr(
+                    "本地主密钥文件（0600，降级模式）",
+                    "Local master-key file (0600, fallback)",
+                )
+                .to_string(),
+                "memory" => tr("仅内存（测试）", "Memory only (tests)").to_string(),
                 other => other.to_string(),
             })
             .unwrap_or_else(|| "-".to_string());
@@ -2092,28 +2333,32 @@ impl AppRoot {
             .border_color(p.border)
             .w_full()
             .child(
-                Label::new("3 · 后台状态")
+                Label::new(tr("3 · 后台状态", "3 · Background status"))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
             )
             .child(status_row(
-                "运行状态",
+                tr("运行状态", "State"),
                 if self.connected {
-                    "运行中".to_string()
+                    tr("运行中", "Running").to_string()
                 } else {
-                    "未连接".to_string()
+                    tr("未连接", "Not connected").to_string()
                 },
             ))
-            .child(status_row("转发端口", self.config.proxy_url()))
-            .child(status_row("管理 API", self.config.admin_api_url()))
-            .child(status_row("主密钥保护", protection_label))
-            .child(status_row("后台启动时间", started))
-            .child(status_row("数据目录", data_dir))
-            .child(status_row("版本", version))
+            .child(status_row(tr("转发端口", "Proxy port"), self.config.proxy_url()))
+            .child(status_row(tr("管理 API", "Admin API"), self.config.admin_api_url()))
+            .child(status_row(
+                tr("主密钥保护", "Master key protection"),
+                protection_label,
+            ))
+            .child(status_row(tr("后台启动时间", "Proxy started"), started))
+            .child(status_row(tr("数据目录", "Data directory"), data_dir))
+            .child(status_row(tr("版本", "Version"), version))
             .child(
-                Label::new(
+                Label::new(tr(
                     "关闭本窗口后后台代理继续运行，已接入的客户端不会中断。如需停止转发，请点击下方按钮。",
-                )
+                    "Closing this window leaves the background proxy running, so connected clients keep working. To stop forwarding, use the button below.",
+                ))
                 .text_size(px(12.))
                 .text_color(p.muted_fg),
             )
@@ -2126,7 +2371,7 @@ impl AppRoot {
                             .danger()
                             .outline()
                             .icon(IconName::Power)
-                            .label("停止后台代理")
+                            .label(tr("停止后台代理", "Stop background proxy"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_stop_daemon(window, cx)
                             })),

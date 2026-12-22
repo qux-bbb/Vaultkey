@@ -1,12 +1,14 @@
 //! Small, non-secret desktop preferences persisted next to the vault data.
 //!
-//! These only control local presentation (theme, and later language); they
+//! These only control local presentation (theme and language); they
 //! contain no credentials and never reach the proxy or admin API.
 
 use std::path::Path;
 
 use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Serialize};
+
+use super::i18n::{Language, tr_string};
 
 const PREFS_FILE: &str = "ui-settings.json";
 
@@ -42,6 +44,7 @@ impl ThemePref {
 #[serde(default)]
 pub(crate) struct UiPrefs {
     pub(crate) theme: ThemePref,
+    pub(crate) language: Language,
 }
 
 impl UiPrefs {
@@ -56,11 +59,24 @@ impl UiPrefs {
     }
 
     pub(crate) fn save(&self, data_dir: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(data_dir).map_err(|e| format!("无法创建数据目录：{e}"))?;
-        let json =
-            serde_json::to_string_pretty(self).map_err(|e| format!("无法序列化界面设置：{e}"))?;
-        std::fs::write(data_dir.join(PREFS_FILE), json)
-            .map_err(|e| format!("无法保存界面设置：{e}"))
+        std::fs::create_dir_all(data_dir).map_err(|e| {
+            tr_string(
+                format!("无法创建数据目录：{e}"),
+                format!("Could not create data directory: {e}"),
+            )
+        })?;
+        let json = serde_json::to_string_pretty(self).map_err(|e| {
+            tr_string(
+                format!("无法序列化界面设置：{e}"),
+                format!("Could not serialize interface settings: {e}"),
+            )
+        })?;
+        std::fs::write(data_dir.join(PREFS_FILE), json).map_err(|e| {
+            tr_string(
+                format!("无法保存界面设置：{e}"),
+                format!("Could not save interface settings: {e}"),
+            )
+        })
     }
 }
 
@@ -76,11 +92,13 @@ mod tests {
 
         let prefs = UiPrefs {
             theme: ThemePref::Light,
+            language: Language::En,
         };
         prefs.save(dir.path()).unwrap();
         assert_eq!(UiPrefs::load(dir.path()), prefs);
         assert_eq!(prefs.theme.toggled(), ThemePref::Dark);
         assert_eq!(ThemePref::Dark.toggled().mode(), ThemeMode::Light);
+        assert_eq!(prefs.language.toggled(), Language::Zh);
 
         std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
         assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);

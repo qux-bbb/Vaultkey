@@ -14,6 +14,8 @@ use vaultkey::models::{
     ProviderView, SecretResponse, TestResult, UpdateProviderRequest,
 };
 
+use super::i18n::{tr, tr_string};
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub overview: Overview,
@@ -53,9 +55,12 @@ impl AdminClient {
         context: &str,
     ) -> Result<T, String> {
         match result {
-            Ok(response) => response
-                .into_json::<T>()
-                .map_err(|e| format!("{context}：响应解析失败（{e}）")),
+            Ok(response) => response.into_json::<T>().map_err(|e| {
+                tr_string(
+                    format!("{context}：响应解析失败（{e}）"),
+                    format!("{context}: failed to parse the response ({e})"),
+                )
+            }),
             Err(ureq::Error::Status(code, response)) => {
                 let text = response.into_string().unwrap_or_default();
                 let message = serde_json::from_str::<Value>(&text)
@@ -67,9 +72,15 @@ impl AdminClient {
                             .map(str::to_string)
                     })
                     .unwrap_or_else(|| format!("HTTP {code}"));
-                Err(format!("{context}：{message}"))
+                Err(tr_string(
+                    format!("{context}：{message}"),
+                    format!("{context}: {message}"),
+                ))
             }
-            Err(error) => Err(format!("{context}：{error}")),
+            Err(error) => Err(tr_string(
+                format!("{context}：{error}"),
+                format!("{context}: {error}"),
+            )),
         }
     }
 
@@ -131,7 +142,11 @@ impl AdminClient {
     // ----- Typed convenience wrappers -------------------------------------
 
     pub fn create_provider(&self, request: &CreateProviderRequest) -> Result<ProviderView, String> {
-        self.post("/providers", request, "添加上游服务")
+        self.post(
+            "/providers",
+            request,
+            tr("添加上游服务", "Add upstream service"),
+        )
     }
 
     pub fn update_provider(
@@ -139,53 +154,80 @@ impl AdminClient {
         id: &str,
         request: &UpdateProviderRequest,
     ) -> Result<ProviderView, String> {
-        self.patch(&format!("/providers/{id}"), request, "保存上游服务")
+        self.patch(
+            &format!("/providers/{id}"),
+            request,
+            tr("保存上游服务", "Save upstream service"),
+        )
     }
 
     pub fn delete_provider(&self, id: &str) -> Result<Value, String> {
-        self.delete(&format!("/providers/{id}"), "删除上游服务")
+        self.delete(
+            &format!("/providers/{id}"),
+            tr("删除上游服务", "Delete upstream service"),
+        )
     }
 
     pub fn set_provider_enabled(&self, id: &str, enabled: bool) -> Result<ProviderView, String> {
         self.patch(
             &format!("/providers/{id}"),
             &json!({ "enabled": enabled }),
-            "更新上游服务状态",
+            tr("更新上游服务状态", "Update upstream service state"),
         )
     }
 
     pub fn test_provider(&self, id: &str) -> Result<TestResult, String> {
-        self.post_empty(&format!("/providers/{id}/test"), "测试连接")
+        self.post_empty(
+            &format!("/providers/{id}/test"),
+            tr("测试连接", "Test connection"),
+        )
     }
 
     pub fn reveal_provider_key(&self, id: &str) -> Result<SecretResponse, String> {
-        self.post_empty(&format!("/providers/{id}/reveal"), "查看上游 API key")
+        self.post_empty(
+            &format!("/providers/{id}/reveal"),
+            tr("查看上游 API key", "View upstream API key"),
+        )
     }
 
     pub fn create_key(&self, request: &CreateKeyRequest) -> Result<CreateKeyResponse, String> {
-        self.post("/keys", request, "创建虚拟密钥")
+        self.post("/keys", request, tr("创建虚拟密钥", "Create virtual key"))
     }
 
     pub fn reveal_key(&self, id: &str) -> Result<SecretResponse, String> {
-        self.post_empty(&format!("/keys/{id}/reveal"), "读取虚拟密钥")
+        self.post_empty(
+            &format!("/keys/{id}/reveal"),
+            tr("读取虚拟密钥", "Read virtual key"),
+        )
     }
 
     pub fn revoke_key(&self, id: &str) -> Result<KeyView, String> {
-        self.post_empty(&format!("/keys/{id}/revoke"), "吊销虚拟密钥")
+        self.post_empty(
+            &format!("/keys/{id}/revoke"),
+            tr("吊销虚拟密钥", "Revoke virtual key"),
+        )
     }
 
     pub fn shutdown(&self) -> Result<Value, String> {
-        self.post_empty("/shutdown", "停止后台代理")
+        self.post_empty("/shutdown", tr("停止后台代理", "Stop background proxy"))
     }
 }
 
 /// Read (or create) the admin token for the given config.
 pub fn load_admin_token(config: &AppConfig) -> Result<String, String> {
     let paths = config.paths();
-    paths
-        .ensure_dir()
-        .map_err(|e| format!("无法创建数据目录：{e}"))?;
-    ensure_admin_token(&paths).map_err(|e| format!("无法准备管理令牌：{e}"))
+    paths.ensure_dir().map_err(|e| {
+        tr_string(
+            format!("无法创建数据目录：{e}"),
+            format!("Could not create data directory: {e}"),
+        )
+    })?;
+    ensure_admin_token(&paths).map_err(|e| {
+        tr_string(
+            format!("无法准备管理令牌：{e}"),
+            format!("Could not prepare the admin token: {e}"),
+        )
+    })
 }
 
 fn health_ok(config: &AppConfig) -> bool {
@@ -211,20 +253,41 @@ pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
         return Ok(());
     }
     let paths = config.paths();
-    paths
-        .ensure_dir()
-        .map_err(|e| format!("无法创建数据目录：{e}"))?;
-    let _ = ensure_admin_token(&paths).map_err(|e| format!("无法准备管理令牌：{e}"))?;
+    paths.ensure_dir().map_err(|e| {
+        tr_string(
+            format!("无法创建数据目录：{e}"),
+            format!("Could not create data directory: {e}"),
+        )
+    })?;
+    let _ = ensure_admin_token(&paths).map_err(|e| {
+        tr_string(
+            format!("无法准备管理令牌：{e}"),
+            format!("Could not prepare the admin token: {e}"),
+        )
+    })?;
 
-    let exe = std::env::current_exe().map_err(|e| format!("无法定位 Vaultkey 可执行文件：{e}"))?;
+    let exe = std::env::current_exe().map_err(|e| {
+        tr_string(
+            format!("无法定位 Vaultkey 可执行文件：{e}"),
+            format!("Could not locate the Vaultkey executable: {e}"),
+        )
+    })?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&paths.daemon_log_path)
-        .map_err(|e| format!("无法打开后台日志：{e}"))?;
-    let log_err = log
-        .try_clone()
-        .map_err(|e| format!("无法打开后台日志：{e}"))?;
+        .map_err(|e| {
+            tr_string(
+                format!("无法打开后台日志：{e}"),
+                format!("Could not open the background log: {e}"),
+            )
+        })?;
+    let log_err = log.try_clone().map_err(|e| {
+        tr_string(
+            format!("无法打开后台日志：{e}"),
+            format!("Could not open the background log: {e}"),
+        )
+    })?;
 
     let mut command = Command::new(&exe);
     command
@@ -244,9 +307,15 @@ pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
         // CREATE_NO_WINDOW: the daemon must not flash a console window.
         command.creation_flags(0x0800_0000);
     }
-    command
-        .spawn()
-        .map_err(|e| format!("无法启动后台代理（{}）：{e}", exe.display()))?;
+    command.spawn().map_err(|e| {
+        tr_string(
+            format!("无法启动后台代理（{}）：{e}", exe.display()),
+            format!(
+                "Could not start the background proxy ({}): {e}",
+                exe.display()
+            ),
+        )
+    })?;
 
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(100));
@@ -254,9 +323,15 @@ pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err(format!(
-        "后台代理未能在 10 秒内就绪。\n最近日志：\n{}",
-        tail_of_log(&paths.daemon_log_path)
+    Err(tr_string(
+        format!(
+            "后台代理未能在 10 秒内就绪。\n最近日志：\n{}",
+            tail_of_log(&paths.daemon_log_path)
+        ),
+        format!(
+            "The background proxy did not become ready within 10 seconds.\nRecent log:\n{}",
+            tail_of_log(&paths.daemon_log_path)
+        ),
     ))
 }
 
@@ -267,7 +342,7 @@ fn tail_of_log(path: &Path) -> String {
     }
     let text = text.trim();
     if text.is_empty() {
-        return "（日志为空）".to_string();
+        return tr("（日志为空）", "(log is empty)").to_string();
     }
     let count = text.chars().count();
     if count <= 1200 {
@@ -278,10 +353,14 @@ fn tail_of_log(path: &Path) -> String {
 
 pub fn fetch_snapshot(config: &AppConfig, token: &str) -> Result<Snapshot, String> {
     let client = AdminClient::new(config, token.to_string());
-    let overview: Overview = client.get("/overview", "读取概览")?;
-    let providers: Vec<ProviderView> = client.get("/providers", "读取上游服务")?;
-    let keys: Vec<KeyView> = client.get("/keys", "读取虚拟密钥")?;
-    let daily: Vec<DailyOverview> = client.get("/usage/daily?days=14", "读取用量趋势")?;
+    let overview: Overview = client.get("/overview", tr("读取概览", "Load overview"))?;
+    let providers: Vec<ProviderView> =
+        client.get("/providers", tr("读取上游服务", "Load upstream services"))?;
+    let keys: Vec<KeyView> = client.get("/keys", tr("读取虚拟密钥", "Load virtual keys"))?;
+    let daily: Vec<DailyOverview> = client.get(
+        "/usage/daily?days=14",
+        tr("读取用量趋势", "Load usage trend"),
+    )?;
     Ok(Snapshot {
         overview,
         providers,

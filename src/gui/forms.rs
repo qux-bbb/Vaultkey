@@ -25,7 +25,8 @@ use vaultkey::models::{
 use vaultkey::util::{format_local, now_secs};
 
 use super::client::api_client;
-use super::{AppRoot, Palette, open_secret_dialog, palette, toast};
+use super::i18n::{tr, tr_string};
+use super::{AppRoot, Palette, open_secret_dialog, palette, provider_kind_display, toast};
 
 fn labeled(p: Palette, label: &'static str, control: impl IntoElement) -> impl IntoElement {
     v_flex()
@@ -90,11 +91,11 @@ impl ExpiryPreset {
 
     fn label(self) -> &'static str {
         match self {
-            ExpiryPreset::Hours24 => "24 小时",
-            ExpiryPreset::Days7 => "7 天",
-            ExpiryPreset::Days30 => "30 天",
-            ExpiryPreset::Custom => "自定义",
-            ExpiryPreset::Never => "永不过期",
+            ExpiryPreset::Hours24 => tr("24 小时", "24 hours"),
+            ExpiryPreset::Days7 => tr("7 天", "7 days"),
+            ExpiryPreset::Days30 => tr("30 天", "30 days"),
+            ExpiryPreset::Custom => tr("自定义", "Custom"),
+            ExpiryPreset::Never => tr("永不过期", "Never"),
         }
     }
 
@@ -125,13 +126,20 @@ impl ExpiryPreset {
 
     fn hint(self) -> &'static str {
         match self {
-            ExpiryPreset::Hours24 => "临时密钥：24 小时后自动失效，且需在创建后 1 小时内首次使用。",
-            ExpiryPreset::Days7 => "7 天后自动失效。",
-            ExpiryPreset::Days30 => "30 天后自动失效。",
-            ExpiryPreset::Custom => {
-                "填写本地时间，例如 2026-12-31 23:59；只填日期时按当天 23:59:59 处理。"
-            }
-            ExpiryPreset::Never => "不会自动过期；仍可随时手动吊销。",
+            ExpiryPreset::Hours24 => tr(
+                "临时密钥：24 小时后自动失效，且需在创建后 1 小时内首次使用。",
+                "Temporary key: expires after 24 hours and must be first used within 1 hour of creation.",
+            ),
+            ExpiryPreset::Days7 => tr("7 天后自动失效。", "Expires automatically after 7 days."),
+            ExpiryPreset::Days30 => tr("30 天后自动失效。", "Expires automatically after 30 days."),
+            ExpiryPreset::Custom => tr(
+                "填写本地时间，例如 2026-12-31 23:59；只填日期时按当天 23:59:59 处理。",
+                "Enter a local time, e.g. 2026-12-31 23:59; a date alone means 23:59:59 on that day.",
+            ),
+            ExpiryPreset::Never => tr(
+                "不会自动过期；仍可随时手动吊销。",
+                "Does not expire automatically; you can still revoke it at any time.",
+            ),
         }
     }
 }
@@ -142,7 +150,11 @@ impl ExpiryPreset {
 fn parse_custom_expiry(raw: &str) -> Result<i64, String> {
     let normalized = raw.trim().replace(['/', '.'], "-");
     if normalized.is_empty() {
-        return Err("请填写自定义过期时间，例如 2026-12-31 23:59".into());
+        return Err(tr(
+            "请填写自定义过期时间，例如 2026-12-31 23:59",
+            "Enter a custom expiry time, e.g. 2026-12-31 23:59",
+        )
+        .into());
     }
     let naive = if let Ok(dt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M") {
         dt
@@ -151,15 +163,23 @@ fn parse_custom_expiry(raw: &str) -> Result<i64, String> {
     } else if let Ok(date) = NaiveDate::parse_from_str(&normalized, "%Y-%m-%d") {
         match date.and_hms_opt(23, 59, 59) {
             Some(dt) => dt,
-            None => return Err("自定义过期时间无效".into()),
+            None => return Err(tr("自定义过期时间无效", "Invalid custom expiry time").into()),
         }
     } else {
-        return Err("自定义过期时间格式应为 YYYY-MM-DD HH:MM，例如 2026-12-31 23:59".into());
+        return Err(tr(
+            "自定义过期时间格式应为 YYYY-MM-DD HH:MM，例如 2026-12-31 23:59",
+            "Custom expiry must use YYYY-MM-DD HH:MM, e.g. 2026-12-31 23:59",
+        )
+        .into());
     };
     match Local.from_local_datetime(&naive) {
         LocalResult::Single(dt) => Ok(dt.timestamp()),
         LocalResult::Ambiguous(first, _) => Ok(first.timestamp()),
-        LocalResult::None => Err("该本地时间不存在（可能处于夏令时切换），请换一个时间".into()),
+        LocalResult::None => Err(tr(
+            "该本地时间不存在（可能处于夏令时切换），请换一个时间",
+            "That local time does not exist (perhaps a daylight-saving transition); pick another time",
+        )
+        .into()),
     }
 }
 
@@ -183,14 +203,22 @@ impl KeyForm {
         root: Entity<AppRoot>,
         providers: Vec<ProviderView>,
     ) -> Self {
-        let name = cx
-            .new(|cx| InputState::new(window, cx).placeholder("名称，例如：ci-runner / 临时演示"));
-        let max_tokens = cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限"));
-        let max_rpm = cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限"));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                "名称，例如：ci-runner / 临时演示",
+                "Name, e.g. ci-runner / demo key",
+            ))
+        });
+        let max_tokens = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("留空 = 不限", "Empty = no limit"))
+        });
+        let max_rpm = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("留空 = 不限", "Empty = no limit"))
+        });
         let default_custom = format_local(now_secs() + 24 * 3600, "%Y-%m-%d %H:%M");
         let expiry_at = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("例如 2026-12-31 23:59")
+                .placeholder(tr("例如 2026-12-31 23:59", "e.g. 2026-12-31 23:59"))
                 .default_value(default_custom)
         });
         let selected_provider = providers.first().map(|p| p.id.clone());
@@ -214,12 +242,18 @@ impl KeyForm {
         }
         let name = self.name.read(cx).value().trim().to_string();
         let Some(provider_id) = self.selected_provider.clone() else {
-            self.error = Some("请选择这个密钥要使用的上游服务".into());
+            self.error = Some(
+                tr(
+                    "请选择这个密钥要使用的上游服务",
+                    "Choose an upstream service for this key",
+                )
+                .into(),
+            );
             cx.notify();
             return;
         };
         if name.is_empty() {
-            self.error = Some("请填写密钥名称".into());
+            self.error = Some(tr("请填写密钥名称", "Enter a name for the key").into());
             cx.notify();
             return;
         }
@@ -230,20 +264,27 @@ impl KeyForm {
             }
             match raw.parse::<i64>() {
                 Ok(value) if value > 0 => Ok(Some(value)),
-                _ => Err(format!("{label}需要是正整数，留空表示不限")),
+                _ => Err(tr_string(
+                    format!("{label}需要是正整数，留空表示不限"),
+                    format!("{label} must be a positive integer, or leave empty for no limit"),
+                )),
             }
         };
-        let max_tokens =
-            match parse_limit(self.max_tokens.read(cx).value().to_string(), "Token 上限") {
-                Ok(value) => value,
-                Err(message) => {
-                    self.error = Some(message);
-                    cx.notify();
-                    return;
-                }
-            };
-        let max_rpm = match parse_limit(self.max_rpm.read(cx).value().to_string(), "每分钟请求上限")
-        {
+        let max_tokens = match parse_limit(
+            self.max_tokens.read(cx).value().to_string(),
+            tr("Token 上限", "Token limit"),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let max_rpm = match parse_limit(
+            self.max_rpm.read(cx).value().to_string(),
+            tr("每分钟请求上限", "Requests-per-minute limit"),
+        ) {
             Ok(value) => value,
             Err(message) => {
                 self.error = Some(message);
@@ -259,7 +300,13 @@ impl KeyForm {
             match parse_custom_expiry(&raw) {
                 Ok(timestamp) if timestamp > now => Some(timestamp),
                 Ok(_) => {
-                    self.error = Some("自定义过期时间必须晚于当前时间".into());
+                    self.error = Some(
+                        tr(
+                            "自定义过期时间必须晚于当前时间",
+                            "The custom expiry time must be in the future",
+                        )
+                        .into(),
+                    );
                     cx.notify();
                     return;
                 }
@@ -303,7 +350,10 @@ impl KeyForm {
                         toast(
                             window,
                             NotificationType::Success,
-                            "虚拟密钥已创建并复制到剪贴板",
+                            tr(
+                                "虚拟密钥已创建并复制到剪贴板",
+                                "Virtual key created and copied to clipboard",
+                            ),
                             cx,
                         );
                         let root = this.root.clone();
@@ -318,9 +368,15 @@ impl KeyForm {
                             window,
                             cx,
                             secret,
-                            format!("虚拟密钥已创建 · {key_name}"),
-                            "完整密钥已复制到剪贴板。关闭后仍可在「密钥」页随时再次复制。"
-                                .to_string(),
+                            tr_string(
+                                format!("虚拟密钥已创建 · {key_name}"),
+                                format!("Virtual key created · {key_name}"),
+                            ),
+                            tr(
+                                "完整密钥已复制到剪贴板。关闭后仍可在「密钥」页随时再次复制。",
+                                "The full key has been copied to your clipboard. After closing, you can copy it again from the Keys page.",
+                            )
+                            .to_string(),
                         );
                     }
                     Err(message) => {
@@ -383,13 +439,13 @@ impl Render for KeyForm {
         v_flex()
             .gap_4()
             .w_full()
-            .child(labeled(p, "名称", Input::new(&self.name)))
+            .child(labeled(p, tr("名称", "Name"), Input::new(&self.name)))
             .child(
                 v_flex()
                     .gap_2()
                     .w_full()
                     .child(
-                        Label::new("上游服务")
+                        Label::new(tr("上游服务", "Upstream service"))
                             .text_size(px(12.))
                             .text_color(p.muted_fg),
                     )
@@ -400,7 +456,7 @@ impl Render for KeyForm {
                     .gap_2()
                     .w_full()
                     .child(
-                        Label::new("有效期")
+                        Label::new(tr("有效期", "Expiry"))
                             .text_size(px(12.))
                             .text_color(p.muted_fg),
                     )
@@ -408,7 +464,10 @@ impl Render for KeyForm {
                     .when(self.expiry_preset == ExpiryPreset::Custom, |element| {
                         element.child(labeled(
                             p,
-                            "自定义过期时间（本地时间）",
+                            tr(
+                                "自定义过期时间（本地时间）",
+                                "Custom expiry (local time)",
+                            ),
                             Input::new(&self.expiry_at),
                         ))
                     })
@@ -421,18 +480,24 @@ impl Render for KeyForm {
                     .items_start()
                     .child(div().flex_1().min_w(px(0.)).child(labeled(
                         p,
-                        "Token 上限（可选）",
+                        tr("Token 上限（可选）", "Token limit (optional)"),
                         Input::new(&self.max_tokens),
                     )))
                     .child(div().flex_1().min_w(px(0.)).child(labeled(
                         p,
-                        "每分钟请求上限（可选）",
+                        tr(
+                            "每分钟请求上限（可选）",
+                            "Requests per minute (optional)",
+                        ),
                         Input::new(&self.max_rpm),
                     ))),
             )
             .child(hint(
                 p,
-                "Token 上限按上游返回的 usage 事后累计；多个并发请求可能让实际用量略微超过上限。",
+                tr(
+                    "Token 上限按上游返回的 usage 事后累计；多个并发请求可能让实际用量略微超过上限。",
+                    "The token limit is enforced from upstream usage after each request; concurrent requests or large generations may push actual usage slightly past the limit.",
+                ),
             ))
             .when_some(self.error.clone(), |element, message: String| {
                 element.child(error_box(p, message.as_str()))
@@ -443,16 +508,16 @@ impl Render for KeyForm {
                     .gap_2()
                     .child(
                         Button::new("key-form-cancel")
-                            .label("取消")
+                            .label(tr("取消", "Cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("key-form-submit")
                             .primary()
                             .label(if self.submitting {
-                                "创建中…"
+                                tr("创建中…", "Creating…")
                             } else {
-                                "创建并复制"
+                                tr("创建并复制", "Create & copy")
                             })
                             .loading(self.submitting)
                             .disabled(self.submitting)
@@ -483,15 +548,24 @@ fn default_model(kind: &str) -> &'static str {
 fn base_placeholder(kind: &str) -> &'static str {
     match kind {
         "deepseek" => "https://api.deepseek.com/v1",
-        "opencode_go" => "OpenCode Go 的 OpenAI 兼容 Base URL（以 /v1 结尾）",
+        "opencode_go" => tr(
+            "OpenCode Go 的 OpenAI 兼容 Base URL（以 /v1 结尾）",
+            "OpenCode Go OpenAI-compatible Base URL (ending in /v1)",
+        ),
         _ => "https://api.openai.com/v1",
     }
 }
 
 fn headers_placeholder(kind: &str) -> &'static str {
     match kind {
-        "opencode_go" => "{\"x-opencode-session\":\"…\"}（JSON，可选）",
-        _ => "{\"X-Custom-Header\":\"value\"}（JSON，可选）",
+        "opencode_go" => tr(
+            "{\"x-opencode-session\":\"…\"}（JSON，可选）",
+            "{\"x-opencode-session\":\"…\"} (JSON, optional)",
+        ),
+        _ => tr(
+            "{\"X-Custom-Header\":\"value\"}（JSON，可选）",
+            "{\"X-Custom-Header\":\"value\"} (JSON, optional)",
+        ),
     }
 }
 
@@ -555,7 +629,7 @@ impl ProviderForm {
 
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("例如：DeepSeek 主账号")
+                .placeholder(tr("例如：DeepSeek 主账号", "e.g. DeepSeek main account"))
                 .default_value(name_value)
         });
         let base_url = cx.new(|cx| {
@@ -567,14 +641,23 @@ impl ProviderForm {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder(if is_edit {
-                    "留空表示不更换 API key"
+                    tr(
+                        "留空表示不更换 API key",
+                        "Leave empty to keep the current API key",
+                    )
                 } else {
-                    "粘贴上游 API key（sk-…）"
+                    tr(
+                        "粘贴上游 API key（sk-…）",
+                        "Paste the upstream API key (sk-…)",
+                    )
                 })
         });
         let default_model = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("用于测试连接 / 说明，例如 deepseek-chat")
+                .placeholder(tr(
+                    "用于测试连接 / 说明，例如 deepseek-chat",
+                    "Used for connection tests / notes, e.g. deepseek-chat",
+                ))
                 .default_value(model_value)
         });
         let extra_headers = cx.new(|cx| {
@@ -643,17 +726,17 @@ impl ProviderForm {
         let kind = self.kind.clone();
 
         if name.is_empty() {
-            self.error = Some("请填写服务名称".into());
+            self.error = Some(tr("请填写服务名称", "Enter a service name").into());
             cx.notify();
             return;
         }
         if base_url.is_empty() {
-            self.error = Some("请填写 Base URL".into());
+            self.error = Some(tr("请填写 Base URL", "Enter a Base URL").into());
             cx.notify();
             return;
         }
         if self.editing_id.is_none() && api_key.is_empty() {
-            self.error = Some("请粘贴上游 API key".into());
+            self.error = Some(tr("请粘贴上游 API key", "Paste the upstream API key").into());
             cx.notify();
             return;
         }
@@ -669,8 +752,13 @@ impl ProviderForm {
                                 out.insert(key, text);
                             }
                             _ => {
-                                self.error =
-                                    Some("附加请求头必须是 JSON 对象，且每个值都是字符串".into());
+                                self.error = Some(
+                                    tr(
+                                        "附加请求头必须是 JSON 对象，且每个值都是字符串",
+                                        "Extra headers must be a JSON object with string values",
+                                    )
+                                    .into(),
+                                );
                                 cx.notify();
                                 return;
                             }
@@ -680,7 +768,11 @@ impl ProviderForm {
                 }
                 _ => {
                     self.error = Some(
-                        "附加请求头需要是 JSON 对象，例如 {\"x-opencode-session\":\"…\"}".into(),
+                        tr(
+                            "附加请求头需要是 JSON 对象，例如 {\"x-opencode-session\":\"…\"}",
+                            "Extra headers must be a JSON object, e.g. {\"x-opencode-session\":\"…\"}",
+                        )
+                        .into(),
                     );
                     cx.notify();
                     return;
@@ -745,7 +837,10 @@ impl ProviderForm {
                         toast(
                             window,
                             NotificationType::Success,
-                            format!("已保存上游服务「{}」", provider.name),
+                            tr_string(
+                                format!("已保存上游服务「{}」", provider.name),
+                                format!("Saved upstream service “{}”", provider.name),
+                            ),
                             cx,
                         );
                         let root = this.root.clone();
@@ -772,7 +867,7 @@ impl Render for ProviderForm {
                 let selected = self.kind == kind;
                 let button = Button::new(format!("provider-kind-{kind}"))
                     .small()
-                    .label(vaultkey::models::provider_kind_label(kind));
+                    .label(provider_kind_display(kind));
                 let button = if selected {
                     button.primary()
                 } else {
@@ -792,13 +887,17 @@ impl Render for ProviderForm {
         v_flex()
             .gap_4()
             .w_full()
-            .child(labeled(p, "服务名称", Input::new(&self.name)))
+            .child(labeled(
+                p,
+                tr("服务名称", "Service name"),
+                Input::new(&self.name),
+            ))
             .child(
                 v_flex()
                     .gap_2()
                     .w_full()
                     .child(
-                        Label::new("类型")
+                        Label::new(tr("类型", "Type"))
                             .text_size(px(12.))
                             .text_color(p.muted_fg),
                     )
@@ -807,15 +906,29 @@ impl Render for ProviderForm {
             .child(labeled(p, "Base URL", Input::new(&self.base_url)))
             .child(labeled(
                 p,
-                if editing { "API key（可选：留空保持不变）" } else { "API key" },
+                if editing {
+                    tr(
+                        "API key（可选：留空保持不变）",
+                        "API key (optional — leave empty to keep it)",
+                    )
+                } else {
+                    "API key"
+                },
                 api_key_input,
             ))
             .child(labeled(
                 p,
-                "默认模型（可选，/models 不可用时的连接测试用）",
+                tr(
+                    "默认模型（可选，/models 不可用时的连接测试用）",
+                    "Default model (optional; used for tests when /models is unavailable)",
+                ),
                 Input::new(&self.default_model),
             ))
-            .child(labeled(p, "附加请求头", Input::new(&self.extra_headers)))
+            .child(labeled(
+                p,
+                tr("附加请求头", "Extra headers"),
+                Input::new(&self.extra_headers),
+            ))
             .child(
                 h_flex()
                     .gap_6()
@@ -823,7 +936,7 @@ impl Render for ProviderForm {
                     .child(
                         Switch::new("provider-enabled")
                             .checked(self.enabled)
-                            .label("启用该上游")
+                            .label(tr("启用该上游", "Enable this upstream"))
                             .on_change(cx.listener(|this, checked, _, cx| {
                                 this.enabled = *checked;
                                 cx.notify();
@@ -832,7 +945,10 @@ impl Render for ProviderForm {
                     .child(
                         Switch::new("provider-stream-usage")
                             .checked(self.inject_stream_usage)
-                            .label("流式自动请求 usage")
+                            .label(tr(
+                                "流式自动请求 usage",
+                                "Request stream usage automatically",
+                            ))
                             .on_change(cx.listener(|this, checked, _, cx| {
                                 this.inject_stream_usage = *checked;
                                 cx.notify();
@@ -841,7 +957,10 @@ impl Render for ProviderForm {
             )
             .child(hint(
                 p,
-                "流式自动请求 usage 会在 stream=true 的请求中注入 stream_options.include_usage=true；若上游拒绝该字段，可关闭它，缺失的用量会被单独标记。",
+                tr(
+                    "流式自动请求 usage 会在 stream=true 的请求中注入 stream_options.include_usage=true；若上游拒绝该字段，可关闭它，缺失的用量会被单独标记。",
+                    "Automatic stream usage adds stream_options.include_usage=true to stream=true requests. If the upstream rejects that field, turn this off; missing usage is reported separately.",
+                ),
             ))
             .when_some(self.error.clone(), |element, message: String| {
                 element.child(error_box(p, message.as_str()))
@@ -852,13 +971,17 @@ impl Render for ProviderForm {
                     .gap_2()
                     .child(
                         Button::new("provider-form-cancel")
-                            .label("取消")
+                            .label(tr("取消", "Cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("provider-form-submit")
                             .primary()
-                            .label(if self.submitting { "保存中…" } else { "保存" })
+                            .label(if self.submitting {
+                                tr("保存中…", "Saving…")
+                            } else {
+                                tr("保存", "Save")
+                            })
                             .loading(self.submitting)
                             .disabled(self.submitting)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
