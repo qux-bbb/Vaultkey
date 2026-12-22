@@ -6,6 +6,7 @@
 
 mod gui;
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -30,6 +31,9 @@ struct Cli {
     /// 管理 API 端口（默认 8788）
     #[arg(long, global = true)]
     admin_port: Option<u16>,
+    /// 转发代理监听地址（默认 127.0.0.1；0.0.0.0 表示接受局域网访问）
+    #[arg(long, global = true)]
+    proxy_bind: Option<IpAddr>,
 }
 
 #[derive(Subcommand)]
@@ -42,7 +46,7 @@ enum Commands {
 
 fn main() {
     let cli = Cli::parse();
-    let config = AppConfig::resolve(cli.data_dir, cli.proxy_port, cli.admin_port);
+    let config = AppConfig::resolve(cli.data_dir, cli.proxy_port, cli.admin_port, cli.proxy_bind);
     // No subcommand means the normal desktop experience. `gui` is still
     // accepted for scripts and backwards compatibility; `serve` stays headless.
     match cli.command.unwrap_or(Commands::Gui) {

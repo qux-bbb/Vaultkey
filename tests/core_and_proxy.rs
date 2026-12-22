@@ -494,6 +494,8 @@ async fn proxy_end_to_end_with_mock_upstream() {
         data_dir: dir.path().to_path_buf(),
         proxy_port,
         admin_port,
+        proxy_bind: "127.0.0.1".parse().unwrap(),
+        proxy_bind_explicit: false,
     };
     let state = AppState::open(config.clone()).unwrap();
     let token = state.admin_token.clone();

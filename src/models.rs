@@ -191,6 +191,8 @@ pub struct Overview {
     pub app: String,
     pub version: String,
     pub proxy_url: String,
+    /// Address the forwarding proxy is bound to (`127.0.0.1` or a LAN bind).
+    pub proxy_bind: String,
     pub admin_url: String,
     pub data_dir: String,
     pub key_protection: String,

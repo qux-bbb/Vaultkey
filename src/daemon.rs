@@ -1,5 +1,7 @@
-//! The `vaultkey serve` daemon: admin API + forwarding proxy on loopback.
+//! The `vaultkey serve` daemon: admin API always on loopback, forwarding
+//! proxy on loopback by default or on the configured LAN bind address.
 
+use std::net::SocketAddr;
 use tokio::net::TcpListener;
 
 use crate::config::AppConfig;
@@ -22,13 +24,16 @@ pub async fn run_serve(config: AppConfig) -> Result<(), String> {
     let admin_listener = TcpListener::bind(("127.0.0.1", config.admin_port))
         .await
         .map_err(|e| format!("无法监听管理端口 127.0.0.1:{}：{e}", config.admin_port))?;
-    let proxy_listener = TcpListener::bind(("127.0.0.1", config.proxy_port))
+    let proxy_addr = SocketAddr::new(config.proxy_bind, config.proxy_port);
+    let proxy_listener = TcpListener::bind(proxy_addr)
         .await
-        .map_err(|e| format!("无法监听代理端口 127.0.0.1:{}：{e}", config.proxy_port))?;
+        .map_err(|e| format!("无法监听代理地址 {}：{e}", config.proxy_listen_url()))?;
 
     tracing::info!(
         admin = %state.config.admin_url(),
-        proxy = %state.config.proxy_url(),
+        proxy = %state.config.proxy_listen_url(),
+        local_proxy = %state.config.proxy_url(),
+        lan_access = state.config.lan_enabled(),
         data_dir = %state.config.data_dir.display(),
         protection = state.master_key.protection(),
         "Vaultkey 后台代理已启动"

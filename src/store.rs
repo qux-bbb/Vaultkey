@@ -885,6 +885,7 @@ impl Store {
             app: "Vaultkey".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             proxy_url: config.proxy_url(),
+            proxy_bind: config.proxy_bind.to_string(),
             admin_url: config.admin_api_url(),
             data_dir: config.data_dir.display().to_string(),
             key_protection: protection.to_string(),

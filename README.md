@@ -43,6 +43,8 @@ cargo run
 | 转发入口（给客户端用） | `http://127.0.0.1:8787/v1` |
 | 管理 API（仅回环，需令牌） | `http://127.0.0.1:8788/admin` |
 
+转发入口默认只监听本机；需要让手机或局域网电脑访问时，可在「接入与状态」页开启局域网访问，或在启动时加 `--proxy-bind 0.0.0.0`。管理 API 始终只监听 `127.0.0.1`。
+
 默认数据目录是 `%APPDATA%\Vaultkey`。开发或隔离测试时可以覆盖：
 
 ```powershell
@@ -50,7 +52,7 @@ cargo run
 .\target\debug\vaultkey.exe serve --data-dir D:\temp\vaultkey-data --proxy-port 18787 --admin-port 18788
 ```
 
-选项也可以写在子命令后面（如 `vaultkey gui --data-dir …`）；也可用环境变量 `VAULTKEY_DATA_DIR`、`VAULTKEY_PROXY_PORT`、`VAULTKEY_ADMIN_PORT`。
+选项也可以写在子命令后面（如 `vaultkey gui --data-dir …`）；也可用环境变量 `VAULTKEY_DATA_DIR`、`VAULTKEY_PROXY_PORT`、`VAULTKEY_ADMIN_PORT`、`VAULTKEY_PROXY_BIND`（如 `0.0.0.0` 或某个本机局域网 IP）。
 
 ### 在界面里完成第一次接入
 
@@ -75,9 +77,10 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 - **加密**：上游 key 与虚拟 key 使用 ChaCha20-Poly1305 加密后存入 SQLite；每条密文使用独立随机 nonce，AAD 绑定到 `provider:<id>` / `virtual_key:<id>` 的具体字段，密文不能搬到另一行使用。
 - **转发鉴权**：虚拟 key 形如 `vk_<id>_<secret>`；数据库只保存带域分离的 SHA-256 哈希与展示前缀。代理按 id 查行、常量时间比较哈希，转发路径不解密。只有虚拟 key 的「复制 / 查看 / 轮换」与上游的「查看密钥」才解密，且都会记录审计。
 - **管理 API**：只绑定 `127.0.0.1`，要求 `X-Vaultkey-Admin-Token`（文件 `admin.token`，随机生成）并校验 `Host` 为本机；不发送 CORS 头。
+- **局域网访问（默认关闭）**：代理默认只监听 `127.0.0.1`。通过界面开关或 `--proxy-bind 0.0.0.0` 开启后，同一局域网的设备可使用 `http://<本机局域网 IP>:8787/v1` 与虚拟密钥；代理只接受来自本机、私有网段、链路本地和共享地址段（含 Tailscale 的 `100.64.0.0/10`）的连接，其他公网来源返回 403。管理 API 不会随局域网模式对外开放。Windows 防火墙需要放行专用网络的入站（界面提供放行助手，规则限定程序、端口与 LocalSubnet）。LAN 模式是明文 HTTP，虚拟密钥会明文经过局域网，仅建议在可信的专用网络使用；跨公网请用 HTTPS 隧道或反向代理，不要把 8787 / 8788 直接映射到公网。
 - **审计不是防篡改账本**：本机同用户进程可以直接改 SQLite；它用于追溯操作，不用于对抗本机管理员。
 - **平台边界**：DPAPI / keychain 类保护防的是离线读取和其他用户；同一 Windows 账户下运行的恶意程序、远控或调试器仍可能在程序解密时拿到密钥。剪贴板内容也可能被剪贴板历史、云同步或其他程序读取。
-- **只统计经过代理的流量**：任何直连上游、不经 `127.0.0.1:8787` 的客户端都不会被计入用量。
+- **只统计经过代理的流量**：任何直连上游、不经 Vaultkey 本机（或已开启的局域网）代理的客户端都不会被计入用量。
 - **Token 预算是软上限**：转发前检查 `已用量 < 上限`，完成后按上游返回的 usage 累加；多个并发请求、单次很大的 `max_tokens` 可能让实际用量略微超过上限，下一次请求才会被 429 拒绝。上游缺失 usage 的请求会记入 `missing_usage_requests` 并在界面标注，不当作 0 成功样本。
 - 不要把这些回环端口直接暴露到公网。
 

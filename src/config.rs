@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,13 @@ pub struct AppConfig {
     pub data_dir: PathBuf,
     pub proxy_port: u16,
     pub admin_port: u16,
+    /// Address the forwarding proxy listens on. Defaults to `127.0.0.1`
+    /// (this machine only); `0.0.0.0` enables access from the local network.
+    pub proxy_bind: IpAddr,
+    /// True when the bind address came explicitly from the CLI/environment,
+    /// in which case the desktop preference must not override it.
+    #[serde(skip)]
+    pub proxy_bind_explicit: bool,
 }
 
 impl AppConfig {
@@ -24,6 +32,7 @@ impl AppConfig {
         data_dir: Option<PathBuf>,
         proxy_port: Option<u16>,
         admin_port: Option<u16>,
+        proxy_bind: Option<IpAddr>,
     ) -> Self {
         let data_dir = data_dir
             .or_else(|| std::env::var_os("VAULTKEY_DATA_DIR").map(PathBuf::from))
@@ -34,10 +43,17 @@ impl AppConfig {
         let admin_port = admin_port
             .or_else(|| env_port("VAULTKEY_ADMIN_PORT"))
             .unwrap_or(DEFAULT_ADMIN_PORT);
+        let env_bind = env_ip("VAULTKEY_PROXY_BIND");
+        let proxy_bind_explicit = proxy_bind.is_some() || env_bind.is_some();
+        let proxy_bind = proxy_bind
+            .or(env_bind)
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
         Self {
             data_dir,
             proxy_port,
             admin_port,
+            proxy_bind,
+            proxy_bind_explicit,
         }
     }
 
@@ -54,11 +70,39 @@ impl AppConfig {
     }
 
     pub fn proxy_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.proxy_port)
+        // A wildcard bind is reachable through loopback locally; a specific
+        // bind address is what local clients must use instead.
+        let host = if self.proxy_bind.is_unspecified() {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        } else {
+            self.proxy_bind
+        };
+        format_http(host, self.proxy_port)
+    }
+
+    /// URL shown in logs/status for the address the proxy is actually bound to.
+    pub fn proxy_listen_url(&self) -> String {
+        format_http(self.proxy_bind, self.proxy_port)
+    }
+
+    /// True when the proxy is deliberately reachable from the local network.
+    pub fn lan_enabled(&self) -> bool {
+        !self.proxy_bind.is_loopback()
+    }
+}
+
+fn format_http(ip: IpAddr, port: u16) -> String {
+    match ip {
+        IpAddr::V4(v4) => format!("http://{v4}:{port}"),
+        IpAddr::V6(v6) => format!("http://[{v6}]:{port}"),
     }
 }
 
 fn env_port(name: &str) -> Option<u16> {
+    std::env::var(name).ok()?.trim().parse().ok()
+}
+
+fn env_ip(name: &str) -> Option<IpAddr> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
@@ -153,4 +197,39 @@ fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_with_bind(bind: &str) -> AppConfig {
+        AppConfig {
+            data_dir: PathBuf::from("test-data"),
+            proxy_port: 8787,
+            admin_port: 8788,
+            proxy_bind: bind.parse().unwrap(),
+            proxy_bind_explicit: true,
+        }
+    }
+
+    #[test]
+    fn proxy_urls_respect_loopback_and_wildcard_bindings() {
+        let loopback = config_with_bind("127.0.0.1");
+        assert_eq!(loopback.proxy_url(), "http://127.0.0.1:8787");
+        assert!(!loopback.lan_enabled());
+
+        let wildcard = config_with_bind("0.0.0.0");
+        assert!(wildcard.lan_enabled());
+        assert_eq!(wildcard.proxy_listen_url(), "http://0.0.0.0:8787");
+        // Local clients still use loopback even when the daemon binds all interfaces.
+        assert_eq!(wildcard.proxy_url(), "http://127.0.0.1:8787");
+
+        let specific = config_with_bind("192.168.1.25");
+        assert!(specific.lan_enabled());
+        assert_eq!(specific.proxy_url(), "http://192.168.1.25:8787");
+
+        let ipv6 = config_with_bind("fd12:3456::1");
+        assert_eq!(ipv6.proxy_url(), "http://[fd12:3456::1]:8787");
+    }
 }

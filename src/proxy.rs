@@ -1,14 +1,17 @@
-//! Local OpenAI-compatible forwarding proxy (`127.0.0.1:8787` by default).
+//! OpenAI-compatible forwarding proxy (`127.0.0.1:8787` by default; an
+//! explicit LAN bind is possible, but remote peers are restricted to private
+//! address ranges).
 //!
 //! Responsibilities: virtual-key authentication, lifecycle / budget / rate
 //! checks, swapping in the real upstream key, transparent streaming, and
 //! extracting `usage` from JSON or SSE responses without buffering the stream.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -41,8 +44,51 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({"ok": true, "service": "vaultkey-proxy"}))
+fn is_shared_ipv4(ip: Ipv4Addr) -> bool {
+    // Shared address space (RFC 6598, 100.64.0.0/10), used by Tailscale and
+    // some carrier-grade NAT setups. It is not reachable from the public
+    // internet without an explicit tunnel.
+    let octets = ip.octets();
+    octets[0] == 100 && (64..=127).contains(&octets[1])
+}
+
+fn ipv4_peer_allowed(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.is_private() || ip.is_link_local() || is_shared_ipv4(ip)
+}
+
+/// LAN mode is deliberately restricted to local/private address ranges even
+/// when the listener is bound to all interfaces. Public internet peers are
+/// rejected; use a private tunnel or a reverse proxy with TLS for remote use.
+pub(crate) fn peer_allowed(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => ipv4_peer_allowed(v4),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.to_ipv4_mapped().is_some_and(ipv4_peer_allowed)
+        }
+    }
+}
+
+/// Reject remote peers outside loopback/private ranges with a JSON error.
+fn deny_untrusted_peer(peer: SocketAddr) -> Option<Response> {
+    if peer_allowed(peer.ip()) {
+        return None;
+    }
+    tracing::warn!(peer = %peer.ip(), "拒绝来自非私有网络的代理请求");
+    Some(proxy_error(
+        StatusCode::FORBIDDEN,
+        "peer_not_allowed",
+        "仅允许来自本机或私有网络的连接；如需跨公网访问，请使用 HTTPS 隧道或反向代理",
+    ))
+}
+
+async fn health(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+    if let Some(response) = deny_untrusted_peer(peer) {
+        return response;
+    }
+    Json(json!({"ok": true, "service": "vaultkey-proxy"})).into_response()
 }
 
 fn proxy_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
@@ -184,7 +230,14 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Authed, Respons
     })
 }
 
-async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn models(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = deny_untrusted_peer(peer) {
+        return response;
+    }
     let auth = match authenticate(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
@@ -238,10 +291,14 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
 
 /// Main Chat Completions handler: non-stream and SSE passthrough.
 async fn chat_completions(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Some(response) = deny_untrusted_peer(peer) {
+        return response;
+    }
     let auth = match authenticate(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
@@ -698,7 +755,11 @@ pub async fn serve(
     listener: tokio::net::TcpListener,
     state: Arc<AppState>,
 ) -> Result<(), std::io::Error> {
-    axum::serve(listener, router(state)).await
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
 }
 
 /// Convenience URL for a config's proxy.
@@ -709,6 +770,38 @@ pub fn base_url(config: &AppConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_policy_allows_only_local_and_private_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "::1",
+            "10.1.2.3",
+            "172.16.0.5",
+            "172.31.255.254",
+            "192.168.1.20",
+            "169.254.1.2",
+            "100.64.0.1",
+            "100.127.255.254",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:192.168.1.5",
+        ] {
+            assert!(peer_allowed(ip.parse().unwrap()), "{ip} should be allowed");
+        }
+        for ip in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "172.32.0.1",
+            "100.128.0.1",
+            "203.0.113.7",
+            "2001:4860:4860::8888",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!peer_allowed(ip.parse().unwrap()), "{ip} should be denied");
+        }
+    }
 
     #[test]
     fn sse_parser_handles_split_chunks_and_ignores_null_usage() {
