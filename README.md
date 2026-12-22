@@ -10,14 +10,17 @@
 
 - **图形化管理上游服务**：添加 / 编辑 / 删除 / 启停 DeepSeek、通用 OpenAI 兼容上游以及 OpenCode Go 类型；上游 API key 只显示尾号。
 - **测试连接**：优先 `GET {base_url}/models`，不可用时用默认模型发一条 `max_tokens=1` 的最小 Chat 请求；成功与失败结果（状态、耗时、原始错误体）直接显示在界面里。
-- **虚拟 key**：创建、随时**再次复制**、查看完整值、一键吊销；内置 `24 小时 / 7 天 / 30 天 / 永不过期` 有效期预设，另有 Token 总量上限、每分钟请求上限。
+- **查看上游密钥**：配置后可随时点服务卡片上的「查看密钥」再次查看并复制真实 API key；每次查看都会记入 `provider_access_log`。
+- **虚拟 key**：创建、随时**再次复制**、查看完整值、一键吊销；有效期支持 `24 小时 / 7 天 / 30 天 / 自定义本地日期时间 / 永不过期`，另有 Token 总量上限、每分钟请求上限。
+- **新密钥始终可见**：创建后的完整密钥除了弹出确认框，还会保留在密钥页顶部的「刚刚创建」卡片里（可再次复制，或点「隐藏」关闭；本次运行期间有效），列表里也有带文字的「复制 / 查看 / 吊销」按钮。
+- **应用图标**：`assets/vaultkey.ico` 同时嵌入 Windows 可执行文件资源，并作为窗口 / 任务栏图标显示。
 - **临时密钥预设**：24 小时有效 + 创建后 1 小时内必须首次使用；界面有“临时”标签。
 - **OpenAI 兼容本地代理**：`POST /v1/chat/completions`（流式 / 非流式）与 `GET /v1/models` 透传；用虚拟 key 换掉真实上游 key。
 - **用量统计**：按 key 统计请求数、输入 / 输出 / 总 token、缓存命中 token；流式请求自动注入 `stream_options.include_usage=true` 并增量解析 SSE 中的 usage，不缓冲整条响应。
 - **用量可视化**：密钥页展示近 14 天 Token 柱状图与每个 key 的累计用量。
 - **自定义请求头**：在“附加请求头”里填 JSON，例如 OpenCode Go 的会话头 `{"x-opencode-session":"…"}`；测试连接与转发都会带上。
 - **桌面优先的进程模型**：GUI 自动拉起后台 `vaultkey serve`，关闭窗口后代理继续工作；在“接入与状态”页可手动停止后台；离线时可一键重新启动。
-- **审计**：created / reveal（复制与查看）/ rotate / revoke 都会写入 `key_access_log`，可通过管理 API 查询。
+- **审计**：虚拟 key 的 create / reveal（复制与查看）/ rotate / revoke 写入 `key_access_log`；上游 key 的 reveal 写入 `provider_access_log`。
 
 ## 快速开始
 
@@ -67,7 +70,7 @@ curl.exe http://127.0.0.1:8787/v1/chat/completions `
 
 - **主密钥**：首次启动生成 32 字节随机主密钥；Windows 上用 DPAPI（当前用户）包裹后写入 `<data>\master.key`。非 Windows 平台退化为 0600 文件，仅适合开发。
 - **加密**：上游 key 与虚拟 key 使用 ChaCha20-Poly1305 加密后存入 SQLite；每条密文使用独立随机 nonce，AAD 绑定到 `provider:<id>` / `virtual_key:<id>` 的具体字段，密文不能搬到另一行使用。
-- **转发鉴权**：虚拟 key 形如 `vk_<id>_<secret>`；数据库只保存带域分离的 SHA-256 哈希与展示前缀。代理按 id 查行、常量时间比较哈希，转发路径不解密。只有「复制 / 查看 / 轮换」才解密。
+- **转发鉴权**：虚拟 key 形如 `vk_<id>_<secret>`；数据库只保存带域分离的 SHA-256 哈希与展示前缀。代理按 id 查行、常量时间比较哈希，转发路径不解密。只有虚拟 key 的「复制 / 查看 / 轮换」与上游的「查看密钥」才解密，且都会记录审计。
 - **管理 API**：只绑定 `127.0.0.1`，要求 `X-Vaultkey-Admin-Token`（文件 `admin.token`，随机生成）并校验 `Host` 为本机；不发送 CORS 头。
 - **审计不是防篡改账本**：本机同用户进程可以直接改 SQLite；它用于追溯操作，不用于对抗本机管理员。
 - **平台边界**：DPAPI / keychain 类保护防的是离线读取和其他用户；同一 Windows 账户下运行的恶意程序、远控或调试器仍可能在程序解密时拿到密钥。剪贴板内容也可能被剪贴板历史、云同步或其他程序读取。
@@ -105,17 +108,18 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（4 项）覆盖：
+当前测试（5 项）覆盖：
 
-- `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、用量聚合与 exhausted 状态、上游更新 / 删除。
-- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
+- `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
+- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
+- `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
 
 ### 界面截图
 
-| 添加上游并测试连接 | 新建虚拟密钥 |
+| 添加上游并测试连接 | 新建密钥（自定义过期时间） |
 |---|---|
-| ![上游测试](docs/screenshots/providers-test.png) | ![新建密钥](docs/screenshots/new-key-dialog.png) |
+| ![上游测试](docs/screenshots/providers-test.png) | ![自定义过期时间](docs/screenshots/custom-expiry.png) |
 
 | 吊销确认 | 接入与状态 |
 |---|---|
@@ -142,6 +146,10 @@ src/
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
 tests/
   core_and_proxy.rs
+build.rs          把 assets/vaultkey.ico 嵌入 Windows 可执行文件
+assets/
+  vaultkey.ico    exe / 任务栏图标
+  vaultkey.png    窗口图标（运行时解码）
 ```
 
 桌面界面全部通过 **GPUI Kit**（`gpui-kit = 1.1.0`，`use gpui_kit::*` 与 `gpui_kit::component::*`）实现，包括 Sidebar、Button、Input、Switch、Label、Empty、Dialog、Notification、Chart 等组件；应用注册 `gpui_kit::assets::AllAssets` 以提供完整 Lucide 图标集。没有直接依赖或使用原始 `gpui` crate。
@@ -159,6 +167,7 @@ tests/
 | GET / POST | `/admin/providers` | 列表 / 创建（`api_key` 只在写入时提交，不返回） |
 | PATCH / DELETE | `/admin/providers/{id}` | 更新 / 删除（仍被虚拟 key 引用时 409） |
 | POST | `/admin/providers/{id}/test` | 测试连接，返回 `TestResult` |
+| POST | `/admin/providers/{id}/reveal` | 解密返回上游真实 API key，并写入 `provider_access_log` |
 | GET / POST | `/admin/keys` | 列表（不含明文）/ 创建（响应含 `secret`） |
 | GET | `/admin/keys/{id}` | 详情（不含明文） |
 | POST | `/admin/keys/{id}/reveal` | 解密返回完整 key，写 `reveal` 审计（界面的复制与查看都走它） |
