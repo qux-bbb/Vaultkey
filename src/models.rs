@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PROVIDER_KINDS: [&str; 3] = ["deepseek", "openai_compat", "opencode_go"];
+pub const PROVIDER_KINDS: [&str; 3] = ["deepseek", "opencode_go", "openai_compat"];
 
 pub fn provider_kind_label(kind: &str) -> &'static str {
     match kind {
@@ -303,4 +303,14 @@ pub struct UsageRecordInput {
     pub latency_ms: i64,
     pub source: &'static str,
     pub created_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PROVIDER_KINDS;
+
+    #[test]
+    fn provider_kind_order_matches_the_ui() {
+        assert_eq!(PROVIDER_KINDS, ["deepseek", "opencode_go", "openai_compat"]);
+    }
 }

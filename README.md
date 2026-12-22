@@ -8,7 +8,7 @@
 
 ## 这一版能做什么
 
-- **图形化管理上游服务**：添加 / 编辑 / 删除 / 启停 DeepSeek、通用 OpenAI 兼容上游以及 OpenCode Go 类型；上游 API key 只显示尾号。
+- **图形化管理上游服务**：添加 / 编辑 / 删除 / 启停 DeepSeek、OpenCode Go 以及通用 OpenAI 兼容上游类型；上游 API key 只显示尾号。
 - **DeepSeek 当前模型快捷选择**：DeepSeek 类型默认填入 `deepseek-flash`，并在默认模型输入框下方提供 `deepseek-flash` / `deepseek-v4-pro` 两个快捷按钮（仍可手动填写其他兼容模型）。
 - **测试连接**：优先 `GET {base_url}/models`，不可用时用默认模型发一条 `max_tokens=1` 的最小 Chat 请求；成功与失败结果（状态、耗时、原始错误体）直接显示在界面里。
 - **查看上游密钥**：配置后可随时点服务卡片上的「查看密钥」再次查看并复制真实 API key；每次查看都会记入 `provider_access_log`。
@@ -117,7 +117,7 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（11 项）覆盖：
+当前测试（12 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
@@ -129,6 +129,7 @@ cargo build
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
 - `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
 - `firewall_script_is_narrowly_scoped_and_escapes_quotes`：Windows 防火墙脚本限定程序 / 端口 / 专用网络 / LocalSubnet，且正确转义带单引号的路径。
+- `provider_kind_order_matches_the_ui`：上游服务类型按钮顺序为 DeepSeek、OpenCode Go、OpenAI 兼容。
 
 ### 界面截图
 
