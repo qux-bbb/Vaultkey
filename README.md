@@ -14,7 +14,16 @@
 - **局域网访问**：默认关闭；开启后同一私网设备可用虚拟密钥访问，管理 API 始终只监听回环地址；Windows 提供防火墙放行助手。
 - **桌面体验**：深色 / 浅色主题、简体中文 / English 界面切换、Windows 应用图标。
 
-## 快速开始
+## 安装
+
+Windows 0.1.0 的安装包与便携版位于 `dist\`：
+
+- `Vaultkey-Setup-0.1.0.exe`：每用户安装包，无需管理员权限；默认安装到 `%LOCALAPPDATA%\Programs\Vaultkey`，包含开始菜单快捷方式、卸载程序和可选桌面快捷方式，安装向导支持中文 / English。安装包尚未签名，Windows 可能显示 SmartScreen 提示。
+- `Vaultkey-0.1.0-portable.zip`：解压后直接运行 `vaultkey.exe`。
+
+卸载不会删除 `%APPDATA%\Vaultkey` 中的密钥与用量数据。重新生成安装包的步骤见 [开发与验证](docs/development.md#打包与发布)。
+
+## 快速开始（从源码运行）
 
 要求：Windows 10+、MSVC Rust 工具链（`cargo` / `rustc` 1.90+）与 Visual Studio C++ Build Tools。
 
@@ -53,5 +62,5 @@ cargo run
 
 - [使用指南](docs/guide.md)：功能清单、首次接入、CLI / 环境变量、局域网与界面设置
 - [安全模型与边界](docs/security.md)：加密与鉴权、LAN 限制、数据文件、当前范围
-- [开发与验证](docs/development.md)：构建检查、测试清单、界面截图、代码结构、GPUI 注意事项
+- [开发与验证](docs/development.md)：构建检查、安装包打包、测试清单、界面截图、代码结构
 - [接口参考](docs/api.md)：管理 API 与代理端点

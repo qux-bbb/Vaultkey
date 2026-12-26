@@ -25,6 +25,33 @@ cargo build
 - `firewall_script_is_narrowly_scoped_and_escapes_quotes`：Windows 防火墙脚本限定程序 / 端口 / 专用网络 / LocalSubnet，且正确转义带单引号的路径。
 - `provider_kind_order_matches_the_ui`：上游服务类型按钮顺序为 DeepSeek、OpenCode Go、OpenAI 兼容。
 
+## 打包与发布
+
+需要 Rust Release 工具链与 NSIS 3.x（`makensis.exe`；脚本会自动查找 PATH、`Program Files (x86)\NSIS` 和 `Program Files`，也可用 `-NsisPath` 指定）。在仓库根目录运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+脚本会执行 `cargo build --release --locked`，并生成到 `dist\`（已加入 `.gitignore`）：
+
+| 产物 | 说明 |
+|---|---|
+| `Vaultkey-Setup-<version>.exe` | NSIS 每用户安装器（当前版本 0.1.0）：无需管理员权限，默认安装到 `%LOCALAPPDATA%\Programs\Vaultkey`，安装向导支持简体中文 / English |
+| `Vaultkey-<version>-portable.zip` | 便携版：根目录 `vaultkey.exe`、`README.md` 与 `docs\` |
+| `SHA256SUMS.txt` | 上面产物的 SHA-256 校验清单 |
+
+可用 `-SkipBuild` 复用已有的 `target\release\vaultkey.exe`，`-SkipZip` / `-SkipInstaller` 跳过对应产物。版本号取自 `Cargo.toml`，安装器脚本位于 `installer\vaultkey.nsi`。
+
+安装器会创建开始菜单快捷方式、可选桌面快捷方式、「应用和功能」卸载注册表项和 `uninstall.exe`；卸载程序会保留 `%APPDATA%\Vaultkey` 中的用户数据。静默安装 / 卸载：
+
+```powershell
+.\dist\Vaultkey-Setup-0.1.0.exe /S /D=D:\apps\Vaultkey
+D:\apps\Vaultkey\uninstall.exe /S
+```
+
+`/D=` 必须是安装器的最后一个参数。卸载前需要关闭 Vaultkey 窗口并停止后台代理，否则安装器会保留快捷方式和卸载项以便重试。安装器与可执行文件目前未签名，正式分发前应配置代码签名。
+
 ## 界面截图
 
 | 添加上游并测试连接 | 新建密钥（自定义过期时间） |
@@ -79,6 +106,10 @@ src/
     prefs.rs      界面偏好（主题、语言、局域网开关）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
+scripts/
+  package.ps1    Release 构建、便携 ZIP、NSIS 安装器与 SHA-256 清单
+installer/
+  vaultkey.nsi   NSIS 每用户安装器脚本（简体中文 / English）
 build.rs          把 assets/vaultkey.ico 嵌入 Windows 可执行文件
 assets/
   vaultkey.ico    exe / 任务栏图标

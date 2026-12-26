@@ -22,7 +22,17 @@
 - **界面语言切换**：侧边栏底部一键切换简体中文 / English，覆盖主界面、表单、弹框、通知提示与客户端连接错误；选择与主题一起保存在 `ui-settings.json`，重启后保留（首次默认中文）。上游返回的原始错误体、服务端校验 / 连接测试详情等透传信息仍保留服务端原文（当前为中文）。
 - **审计**：虚拟 key 的 create / reveal（复制与查看）/ update / rotate / revoke 写入 `key_access_log`；上游 key 的 reveal 写入 `provider_access_log`。
 
-## 安装与启动
+## 安装版
+
+0.1.0 的 Windows 安装包位于 `dist\Vaultkey-Setup-0.1.0.exe`，便携版为 `dist\Vaultkey-0.1.0-portable.zip`，同目录的 `SHA256SUMS.txt` 提供 SHA-256 校验值。
+
+- 安装器按当前用户安装，不需要管理员权限；默认目录为 `%LOCALAPPDATA%\Programs\Vaultkey`。静默安装可用 `Vaultkey-Setup-0.1.0.exe /S /D=D:\apps\Vaultkey`（`/D=` 必须是最后一个参数）。
+- 安装向导支持简体中文 / English；会创建开始菜单快捷方式、卸载程序和「应用和功能」条目；组件页可选创建桌面快捷方式；完成页可勾选运行 Vaultkey。
+- 卸载请使用开始菜单中的 `Uninstall Vaultkey` 或「设置 → 应用 → 已安装的应用」。卸载前请先关闭 Vaultkey 窗口并停止后台代理；卸载会删除安装目录、快捷方式和卸载注册表项，但保留 `%APPDATA%\Vaultkey` 数据。
+- 便携版解压后直接运行 `vaultkey.exe` 即可，无需安装。
+- 安装器和可执行文件目前没有代码签名，Windows 可能显示 SmartScreen 提示。安装器脚本与重新打包方式见 [开发与验证](development.md#打包与发布)。
+
+## 从源码运行
 
 需要 Windows 10+、MSVC Rust 工具链（`cargo` / `rustc` 1.90+）以及 Visual Studio C++ Build Tools。
 
