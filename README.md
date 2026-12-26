@@ -14,14 +14,21 @@
 - **局域网访问**：默认关闭；开启后同一私网设备可用虚拟密钥访问，管理 API 始终只监听回环地址；Windows 提供防火墙放行助手。
 - **桌面体验**：深色 / 浅色主题、简体中文 / English 界面切换、Windows 应用图标；可在「接入与状态」页配置转发端口与管理 API 端口（自动重启并持久化）。
 
-## 安装
+## 下载与安装
 
-Windows 0.1.0 的安装包与便携版位于 `dist\`：
+从 [GitHub Releases](https://github.com/qux-bbb/Vaultkey/releases/tag/v0.1.0) 下载 Windows 0.1.0：
 
-- `Vaultkey-Setup-0.1.0.exe`：每用户安装包，无需管理员权限；默认安装到 `%LOCALAPPDATA%\Programs\Vaultkey`，包含开始菜单快捷方式、卸载程序和可选桌面快捷方式，安装向导支持中文 / English。安装包尚未签名，Windows 可能显示 SmartScreen 提示。
-- `Vaultkey-0.1.0-portable.zip`：解压后直接运行 `vaultkey.exe`。
+| 文件 | 说明 |
+|---|---|
+| [Vaultkey-Setup-0.1.0.exe](https://github.com/qux-bbb/Vaultkey/releases/download/v0.1.0/Vaultkey-Setup-0.1.0.exe) | 安装版，推荐大多数用户使用 |
+| [Vaultkey-0.1.0-portable.zip](https://github.com/qux-bbb/Vaultkey/releases/download/v0.1.0/Vaultkey-0.1.0-portable.zip) | 便携版，解压即用 |
+| [SHA256SUMS.txt](https://github.com/qux-bbb/Vaultkey/releases/download/v0.1.0/SHA256SUMS.txt) | 安装版与便携版的 SHA-256 校验值 |
 
-卸载不会删除 `%APPDATA%\Vaultkey` 中的密钥与用量数据。重新生成安装包的步骤见 [开发与验证](docs/development.md#打包与发布)。
+**安装版**：下载后双击运行，按向导完成安装（简体中文 / English），无需管理员权限。默认安装到 `%LOCALAPPDATA%\Programs\Vaultkey`，会创建开始菜单快捷方式和卸载程序，桌面快捷方式可选。
+
+**便携版**：下载后解压 zip，直接运行其中的 `vaultkey.exe`，无需安装。
+
+安装包与可执行文件尚未签名，Windows 可能弹出 SmartScreen 提示。卸载不会删除 `%APPDATA%\Vaultkey` 中的密钥与用量数据。下载后可用 `Get-FileHash .\Vaultkey-Setup-0.1.0.exe -Algorithm SHA256` 对照 `SHA256SUMS.txt` 校验。开发构建与重新打包步骤见 [开发与验证](docs/development.md#打包与发布)。
 
 ## 快速开始（从源码运行）
 
