@@ -18,7 +18,7 @@ use gpui_kit::base::{Disableable as _, h_flex, v_flex};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     chart::BarChart,
     empty::{
         Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
@@ -1198,9 +1198,19 @@ impl AppRoot {
         } else {
             tr("切换到深色主题", "Switch to dark theme")
         };
+        // The default outline button uses `input_background()` at rest and a
+        // half-transparent `input` while hovered. In the light theme both are
+        // effectively the sidebar background, so the hovered pill disappears.
+        // Use the sidebar's own accent tokens for a clear resting and hover fill.
+        let sidebar_toggle_style = ButtonCustomVariant::new(cx)
+            .color(cx.theme().sidebar_accent)
+            .foreground(cx.theme().sidebar_accent_foreground)
+            .hover(cx.theme().sidebar_accent)
+            .hover_foreground(cx.theme().sidebar_accent_foreground)
+            .active(cx.theme().secondary_active);
         let theme_switch = Button::new("sidebar-theme-toggle")
             .small()
-            .outline()
+            .custom(sidebar_toggle_style)
             .icon(if self.prefs.theme.is_dark() {
                 IconName::Sun
             } else {
@@ -1215,7 +1225,7 @@ impl AppRoot {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)));
         let language_switch = Button::new("sidebar-language-toggle")
             .small()
-            .outline()
+            .custom(sidebar_toggle_style)
             .icon(IconName::Languages)
             .label(tr("English", "中文"))
             .tooltip(tr("切换到英文界面", "Switch to Chinese interface"))
