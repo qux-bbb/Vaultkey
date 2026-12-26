@@ -11,7 +11,7 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（13 项）覆盖：
+当前测试（14 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
@@ -20,6 +20,7 @@ cargo build
 - `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口偏好的保存与读取、旧版配置缺少端口字段时的兼容、损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
 - `key_status_filter_hides_only_revoked_by_default`：默认只隐藏已吊销状态，未知状态保持可见；全选时包含已吊销。
+- `key_sorting_uses_column_direction_and_newest_first_ties`：名称升序 / 降序、用量降序、状态顺序、到期时间升序（永不过期排最后）。
 - `deepseek_uses_current_model_lineup`：DeepSeek 默认模型为 `deepseek-flash`，快捷模型列表为 `deepseek-flash`、`deepseek-v4-pro`。
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
 - `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
@@ -59,9 +60,9 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|---|
 | ![上游服务](screenshots/providers-test.png) | ![自定义过期时间](screenshots/custom-expiry.png) |
 
-| 密钥状态筛选（默认隐藏已吊销） |
-|---|
-| ![密钥状态筛选](screenshots/key-filter-default.png) |
+| 表头状态筛选（默认隐藏已吊销） | 状态筛选面板 |
+|---|---|
+| ![表头状态筛选](screenshots/key-filter-default.png) | ![状态筛选面板](screenshots/key-filter-popover.png) |
 
 | DeepSeek 模型快捷选择（默认 `deepseek-flash`） |
 |---|

@@ -10,6 +10,7 @@ mod i18n;
 mod lan;
 mod prefs;
 
+use std::cmp::Ordering;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     label::Label,
     notification::{Notification, NotificationType},
+    popover::Popover,
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
     switch::Switch,
 };
@@ -49,11 +51,11 @@ use prefs::UiPrefs;
 const WINDOW_WIDTH: f32 = 1320.;
 const WINDOW_HEIGHT: f32 = 840.;
 
-const COL_NAME: f32 = 172.;
+const COL_NAME: f32 = 160.;
 const COL_PROVIDER: f32 = 96.;
-const COL_STATUS: f32 = 74.;
+const COL_STATUS: f32 = 100.;
 const COL_EXPIRY: f32 = 156.;
-const COL_ACTIONS: f32 = 280.;
+const COL_ACTIONS: f32 = 260.;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -468,6 +470,100 @@ impl KeyStatusFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeySortColumn {
+    Name,
+    Upstream,
+    Status,
+    Expiry,
+    Usage,
+}
+
+impl KeySortColumn {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Upstream => "upstream",
+            Self::Status => "status",
+            Self::Expiry => "expiry",
+            Self::Usage => "usage",
+        }
+    }
+
+    fn initial_direction(self) -> SortDirection {
+        if self == Self::Usage {
+            SortDirection::Descending
+        } else {
+            SortDirection::Ascending
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+impl SortDirection {
+    fn toggled(self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        }
+    }
+}
+
+fn key_status_rank(status: &str) -> u8 {
+    match status {
+        "active" => 0,
+        "exhausted" => 1,
+        "expired" => 2,
+        "revoked" => 3,
+        _ => 4,
+    }
+}
+
+/// Stable table ordering. The requested column/direction decides the primary
+/// order; ties keep the server's default newest-first order.
+fn compare_keys(
+    a: &KeyView,
+    b: &KeyView,
+    column: KeySortColumn,
+    direction: SortDirection,
+) -> Ordering {
+    let primary = match column {
+        KeySortColumn::Name => a
+            .name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name)),
+        KeySortColumn::Upstream => a
+            .provider_name
+            .to_lowercase()
+            .cmp(&b.provider_name.to_lowercase())
+            .then_with(|| a.provider_name.cmp(&b.provider_name)),
+        KeySortColumn::Status => key_status_rank(&a.status).cmp(&key_status_rank(&b.status)),
+        KeySortColumn::Expiry => a
+            .expires_at
+            .unwrap_or(i64::MAX)
+            .cmp(&b.expires_at.unwrap_or(i64::MAX)),
+        KeySortColumn::Usage => a
+            .usage
+            .total_tokens
+            .cmp(&b.usage.total_tokens)
+            .then_with(|| a.usage.requests.cmp(&b.usage.requests)),
+    };
+    let ordered = if direction == SortDirection::Descending {
+        primary.reverse()
+    } else {
+        primary
+    };
+    ordered
+        .then_with(|| b.created_at.cmp(&a.created_at))
+        .then_with(|| b.id.cmp(&a.id))
+}
+
 // ---------------------------------------------------------------------------
 // Root view state
 // ---------------------------------------------------------------------------
@@ -482,6 +578,7 @@ pub(crate) struct AppRoot {
     providers: Vec<ProviderView>,
     keys: Vec<KeyView>,
     key_filter: KeyStatusFilter,
+    key_sort: Option<(KeySortColumn, SortDirection)>,
     daily: Vec<DailyOverview>,
     busy_provider: Option<String>,
     test_result: Option<(String, TestResult)>,
@@ -527,6 +624,7 @@ impl AppRoot {
             providers: Vec::new(),
             keys: Vec::new(),
             key_filter: KeyStatusFilter::default(),
+            key_sort: None,
             daily: Vec::new(),
             busy_provider: None,
             test_result: None,
@@ -759,6 +857,46 @@ impl AppRoot {
             secret,
             rotated: true,
         });
+    }
+
+    /// First click on a new column uses its natural direction (A→Z, soonest
+    /// expiry first, highest usage first); clicking the active column flips it.
+    fn toggle_key_sort(&mut self, column: KeySortColumn, cx: &mut Context<Self>) {
+        self.key_sort = Some(match self.key_sort {
+            Some((current, direction)) if current == column => (column, direction.toggled()),
+            _ => (column, column.initial_direction()),
+        });
+        cx.notify();
+    }
+
+    fn key_sort_button(
+        &self,
+        column: KeySortColumn,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let p = palette(cx);
+        let (icon, active) = match self.key_sort {
+            Some((current, direction)) if current == column => (
+                match direction {
+                    SortDirection::Ascending => IconName::ArrowUp,
+                    SortDirection::Descending => IconName::ArrowDown,
+                },
+                true,
+            ),
+            _ => (IconName::ChevronsUpDown, false),
+        };
+        let color = if active { p.foreground } else { p.muted_fg };
+        Button::new(format!("key-sort-{}", column.key()))
+            .xsmall()
+            .ghost()
+            .px(px(0.))
+            .h(px(20.))
+            .child(Label::new(label).text_size(px(11.)).text_color(color))
+            .child(Icon::new(icon).size(px(11.)).text_color(color))
+            .accessibility_label(label)
+            .tooltip(tr("点击切换排序方向", "Click to toggle sort direction"))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_key_sort(column, cx)))
     }
 
     fn apply_snapshot(&mut self, result: Result<Snapshot, String>) {
@@ -1879,11 +2017,14 @@ impl AppRoot {
             .child(chart_card);
 
         let total_key_count = self.keys.len();
-        let visible_keys: Vec<&KeyView> = self
+        let mut visible_keys: Vec<&KeyView> = self
             .keys
             .iter()
             .filter(|key| self.key_filter.matches(&key.status))
             .collect();
+        if let Some((column, direction)) = self.key_sort {
+            visible_keys.sort_by(|a, b| compare_keys(a, b, column, direction));
+        }
         let visible_key_count = visible_keys.len();
         let key_count_label = if visible_key_count == total_key_count {
             tr_string(
@@ -1899,40 +2040,6 @@ impl AppRoot {
                 format!("Showing {visible_key_count} of {total_key_count}"),
             )
         };
-        let filter = self.key_filter;
-        let active_filter = Checkbox::new("key-filter-active")
-            .small()
-            .checked(filter.active)
-            .label(tr("运行中", "Active"))
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.key_filter.active = *checked;
-                cx.notify();
-            }));
-        let exhausted_filter = Checkbox::new("key-filter-exhausted")
-            .small()
-            .checked(filter.exhausted)
-            .label(tr("预算用尽", "Budget exhausted"))
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.key_filter.exhausted = *checked;
-                cx.notify();
-            }));
-        let expired_filter = Checkbox::new("key-filter-expired")
-            .small()
-            .checked(filter.expired)
-            .label(tr("已过期", "Expired"))
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.key_filter.expired = *checked;
-                cx.notify();
-            }));
-        let revoked_filter = Checkbox::new("key-filter-revoked")
-            .small()
-            .checked(filter.revoked)
-            .label(tr("已吊销", "Revoked"))
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.key_filter.revoked = *checked;
-                cx.notify();
-            }));
-
         let keys_body: gpui_kit::AnyElement = if self.keys.is_empty() {
             div()
                 .rounded_lg()
@@ -1979,27 +2086,155 @@ impl AppRoot {
                 )
                 .into_any_element()
         } else {
+            let status_filter_root = cx.entity();
+            let filter_snapshot = self.key_filter;
+            let status_filter_popover = Popover::new("key-status-filter-popover")
+                .trigger(
+                    Button::new("key-status-filter-trigger")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Funnel)
+                        .accessibility_label(tr("按状态筛选", "Filter by status"))
+                        .tooltip(tr("按状态筛选", "Filter by status")),
+                )
+                .content(move |_state, _window, _cx| {
+                    let active_root = status_filter_root.clone();
+                    let exhausted_root = status_filter_root.clone();
+                    let expired_root = status_filter_root.clone();
+                    let revoked_root = status_filter_root.clone();
+                    let show_all_root = status_filter_root.clone();
+                    v_flex()
+                        .id("key-status-filter-panel")
+                        .gap_2()
+                        .w(px(220.))
+                        .child(
+                            Label::new(tr("按状态筛选", "Filter by status"))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            Checkbox::new("status-filter-active")
+                                .small()
+                                .checked(filter_snapshot.active)
+                                .label(tr("运行中", "Active"))
+                                .on_change(move |checked, _, cx| {
+                                    let checked = *checked;
+                                    active_root.update(cx, |root, cx| {
+                                        root.key_filter.active = checked;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Checkbox::new("status-filter-exhausted")
+                                .small()
+                                .checked(filter_snapshot.exhausted)
+                                .label(tr("预算用尽", "Budget exhausted"))
+                                .on_change(move |checked, _, cx| {
+                                    let checked = *checked;
+                                    exhausted_root.update(cx, |root, cx| {
+                                        root.key_filter.exhausted = checked;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Checkbox::new("status-filter-expired")
+                                .small()
+                                .checked(filter_snapshot.expired)
+                                .label(tr("已过期", "Expired"))
+                                .on_change(move |checked, _, cx| {
+                                    let checked = *checked;
+                                    expired_root.update(cx, |root, cx| {
+                                        root.key_filter.expired = checked;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Checkbox::new("status-filter-revoked")
+                                .small()
+                                .checked(filter_snapshot.revoked)
+                                .label(tr("已吊销", "Revoked"))
+                                .on_change(move |checked, _, cx| {
+                                    let checked = *checked;
+                                    revoked_root.update(cx, |root, cx| {
+                                        root.key_filter.revoked = checked;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("status-filter-show-all")
+                                .small()
+                                .ghost()
+                                .label(tr("显示全部", "Show all"))
+                                .on_click(move |_, _, cx| {
+                                    show_all_root.update(cx, |root, cx| {
+                                        root.key_filter = KeyStatusFilter::all();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .into_any_element()
+                });
             let header_row = h_flex()
                 .gap_3()
                 .items_center()
                 .px(px(16.))
-                .py(px(10.))
+                .py(px(6.))
                 .bg(p.muted)
                 .text_size(px(11.))
                 .text_color(p.muted_fg)
                 .child(
-                    div()
+                    h_flex()
                         .w(px(COL_NAME))
-                        .child(tr("名称 / 前缀", "Name / prefix")),
+                        .items_center()
+                        .child(self.key_sort_button(
+                            KeySortColumn::Name,
+                            tr("名称 / 前缀", "Name / prefix"),
+                            cx,
+                        )),
                 )
-                .child(div().w(px(COL_PROVIDER)).child(tr("上游", "Upstream")))
-                .child(div().w(px(COL_STATUS)).child(tr("状态", "Status")))
                 .child(
-                    div()
-                        .w(px(COL_EXPIRY))
-                        .child(tr("有效期 / 上限", "Expiry / limits")),
+                    h_flex()
+                        .w(px(COL_PROVIDER))
+                        .items_center()
+                        .child(self.key_sort_button(
+                            KeySortColumn::Upstream,
+                            tr("上游", "Upstream"),
+                            cx,
+                        )),
                 )
-                .child(div().flex_1().min_w(px(0.)).child(tr("用量", "Usage")))
+                .child(
+                    h_flex()
+                        .w(px(COL_STATUS))
+                        .gap_1()
+                        .items_center()
+                        .child(self.key_sort_button(
+                            KeySortColumn::Status,
+                            tr("状态", "Status"),
+                            cx,
+                        ))
+                        .child(status_filter_popover),
+                )
+                .child(
+                    h_flex()
+                        .w(px(COL_EXPIRY))
+                        .items_center()
+                        .child(self.key_sort_button(
+                            KeySortColumn::Expiry,
+                            tr("有效期 / 上限", "Expiry / limits"),
+                            cx,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .items_center()
+                        .child(self.key_sort_button(KeySortColumn::Usage, tr("用量", "Usage"), cx)),
+                )
                 .child(div().w(px(COL_ACTIONS)).child(tr("操作", "Actions")));
 
             let rows = visible_keys.iter().copied().map(|key| {
@@ -2215,9 +2450,8 @@ impl AppRoot {
                         .justify_between()
                         .items_center()
                         .gap_3()
-                        .flex_wrap()
                         .px(px(16.))
-                        .py(px(10.))
+                        .py(px(12.))
                         .child(
                             h_flex()
                                 .gap_2()
@@ -2232,21 +2466,6 @@ impl AppRoot {
                                         .text_size(px(11.))
                                         .text_color(p.muted_fg),
                                 ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .items_center()
-                                .flex_wrap()
-                                .child(
-                                    Label::new(tr("状态", "Status"))
-                                        .text_size(px(11.))
-                                        .text_color(p.muted_fg),
-                                )
-                                .child(active_filter)
-                                .child(exhausted_filter)
-                                .child(expired_filter)
-                                .child(revoked_filter),
                         ),
                 )
                 .child(if visible_keys.is_empty() {
@@ -3292,7 +3511,8 @@ impl AppRoot {
 
 #[cfg(test)]
 mod tests {
-    use super::KeyStatusFilter;
+    use super::{KeySortColumn, KeyStatusFilter, SortDirection, compare_keys};
+    use vaultkey::models::{KeyView, UsageTotals};
 
     #[test]
     fn key_status_filter_hides_only_revoked_by_default() {
@@ -3309,5 +3529,61 @@ mod tests {
         assert!(all.matches("exhausted"));
         assert!(all.matches("expired"));
         assert!(all.matches("revoked"));
+    }
+
+    fn test_key(
+        name: &str,
+        provider: &str,
+        status: &str,
+        expires_at: Option<i64>,
+        total_tokens: i64,
+        created_at: i64,
+    ) -> KeyView {
+        KeyView {
+            id: name.to_string(),
+            name: name.to_string(),
+            key_prefix: format!("vk_{name}_"),
+            provider_id: provider.to_string(),
+            provider_name: provider.to_string(),
+            status: status.to_string(),
+            temporary: false,
+            created_at,
+            expires_at,
+            activated_at: None,
+            revoked_at: None,
+            last_used_at: None,
+            limits: Default::default(),
+            usage: UsageTotals {
+                total_tokens,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn key_sorting_uses_column_direction_and_newest_first_ties() {
+        let mut keys = vec![
+            test_key("beta", "Zed", "active", Some(200), 10, 1),
+            test_key("alpha", "Acme", "revoked", None, 50, 2),
+            test_key("gamma", "Acme", "expired", Some(100), 30, 3),
+        ];
+        let names =
+            |keys: &[KeyView]| -> Vec<String> { keys.iter().map(|key| key.name.clone()).collect() };
+
+        keys.sort_by(|a, b| compare_keys(a, b, KeySortColumn::Name, SortDirection::Ascending));
+        assert_eq!(names(&keys), ["alpha", "beta", "gamma"]);
+
+        keys.sort_by(|a, b| compare_keys(a, b, KeySortColumn::Usage, SortDirection::Descending));
+        assert_eq!(names(&keys), ["alpha", "gamma", "beta"]);
+
+        keys.sort_by(|a, b| compare_keys(a, b, KeySortColumn::Status, SortDirection::Ascending));
+        assert_eq!(names(&keys), ["beta", "gamma", "alpha"]);
+
+        // Soonest expiry first; keys without an expiry stay at the end.
+        keys.sort_by(|a, b| compare_keys(a, b, KeySortColumn::Expiry, SortDirection::Ascending));
+        assert_eq!(names(&keys), ["gamma", "beta", "alpha"]);
+
+        keys.sort_by(|a, b| compare_keys(a, b, KeySortColumn::Name, SortDirection::Descending));
+        assert_eq!(names(&keys), ["gamma", "beta", "alpha"]);
     }
 }
