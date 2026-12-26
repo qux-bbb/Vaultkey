@@ -1199,14 +1199,15 @@ impl AppRoot {
             tr("切换到深色主题", "Switch to dark theme")
         };
         // The default outline button uses `input_background()` at rest and a
-        // half-transparent `input` while hovered. In the light theme both are
-        // effectively the sidebar background, so the hovered pill disappears.
-        // Use the sidebar's own accent tokens for a clear resting and hover fill.
+        // half-transparent `input` while hovered. The sidebar footer itself
+        // already switches to `sidebar_accent` when the pointer enters it, so
+        // hovering a button must use the window background to stay distinct
+        // from the footer surface (white on light, near-black on dark).
         let sidebar_toggle_style = ButtonCustomVariant::new(cx)
             .color(cx.theme().sidebar_accent)
             .foreground(cx.theme().sidebar_accent_foreground)
-            .hover(cx.theme().sidebar_accent)
-            .hover_foreground(cx.theme().sidebar_accent_foreground)
+            .hover(cx.theme().background)
+            .hover_foreground(cx.theme().foreground)
             .active(cx.theme().secondary_active);
         let theme_switch = Button::new("sidebar-theme-toggle")
             .small()

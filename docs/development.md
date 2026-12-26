@@ -70,6 +70,10 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|
 | ![英文界面](screenshots/language-en.png) |
 
+| 侧边栏按钮悬停（浅色） | 侧边栏按钮悬停（深色） |
+|---|---|
+| ![浅色悬停](screenshots/sidebar-hover-light.png) | ![深色悬停](screenshots/sidebar-hover-dark.png) |
+
 | 局域网访问（已开启） |
 |---|
 | ![局域网访问](screenshots/lan-access.png) |
