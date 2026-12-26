@@ -20,6 +20,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     chart::BarChart,
+    checkbox::Checkbox,
     empty::{
         Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
         EmptyTitle,
@@ -423,6 +424,50 @@ enum Page {
     Guide,
 }
 
+/// Which virtual-key statuses are shown in the Keys list. Revoked keys are
+/// hidden by default so the working set stays easy to scan; they are never
+/// deleted and can be revealed by ticking the status. Unknown future statuses
+/// stay visible instead of silently disappearing from the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyStatusFilter {
+    active: bool,
+    exhausted: bool,
+    expired: bool,
+    revoked: bool,
+}
+
+impl Default for KeyStatusFilter {
+    fn default() -> Self {
+        Self {
+            active: true,
+            exhausted: true,
+            expired: true,
+            revoked: false,
+        }
+    }
+}
+
+impl KeyStatusFilter {
+    fn all() -> Self {
+        Self {
+            active: true,
+            exhausted: true,
+            expired: true,
+            revoked: true,
+        }
+    }
+
+    fn matches(self, status: &str) -> bool {
+        match status {
+            "active" => self.active,
+            "exhausted" => self.exhausted,
+            "expired" => self.expired,
+            "revoked" => self.revoked,
+            _ => true,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Root view state
 // ---------------------------------------------------------------------------
@@ -436,6 +481,7 @@ pub(crate) struct AppRoot {
     overview: Option<Overview>,
     providers: Vec<ProviderView>,
     keys: Vec<KeyView>,
+    key_filter: KeyStatusFilter,
     daily: Vec<DailyOverview>,
     busy_provider: Option<String>,
     test_result: Option<(String, TestResult)>,
@@ -480,6 +526,7 @@ impl AppRoot {
             overview: None,
             providers: Vec::new(),
             keys: Vec::new(),
+            key_filter: KeyStatusFilter::default(),
             daily: Vec::new(),
             busy_provider: None,
             test_result: None,
@@ -695,6 +742,9 @@ impl AppRoot {
     }
 
     pub(crate) fn set_recent_secret(&mut self, name: String, secret: String) {
+        // A key the user just created must never be hidden by a filter chosen
+        // for the previous list state.
+        self.key_filter.active = true;
         self.recent_secret = Some(RecentSecret {
             name,
             secret,
@@ -703,6 +753,7 @@ impl AppRoot {
     }
 
     pub(crate) fn set_recent_rotated_secret(&mut self, name: String, secret: String) {
+        self.key_filter.active = true;
         self.recent_secret = Some(RecentSecret {
             name,
             secret,
@@ -1827,6 +1878,61 @@ impl AppRoot {
             .child(overview_card)
             .child(chart_card);
 
+        let total_key_count = self.keys.len();
+        let visible_keys: Vec<&KeyView> = self
+            .keys
+            .iter()
+            .filter(|key| self.key_filter.matches(&key.status))
+            .collect();
+        let visible_key_count = visible_keys.len();
+        let key_count_label = if visible_key_count == total_key_count {
+            tr_string(
+                format!("{total_key_count} 个密钥"),
+                format!(
+                    "{total_key_count} {}",
+                    if total_key_count == 1 { "key" } else { "keys" }
+                ),
+            )
+        } else {
+            tr_string(
+                format!("显示 {visible_key_count} / {total_key_count}"),
+                format!("Showing {visible_key_count} of {total_key_count}"),
+            )
+        };
+        let filter = self.key_filter;
+        let active_filter = Checkbox::new("key-filter-active")
+            .small()
+            .checked(filter.active)
+            .label(tr("运行中", "Active"))
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.key_filter.active = *checked;
+                cx.notify();
+            }));
+        let exhausted_filter = Checkbox::new("key-filter-exhausted")
+            .small()
+            .checked(filter.exhausted)
+            .label(tr("预算用尽", "Budget exhausted"))
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.key_filter.exhausted = *checked;
+                cx.notify();
+            }));
+        let expired_filter = Checkbox::new("key-filter-expired")
+            .small()
+            .checked(filter.expired)
+            .label(tr("已过期", "Expired"))
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.key_filter.expired = *checked;
+                cx.notify();
+            }));
+        let revoked_filter = Checkbox::new("key-filter-revoked")
+            .small()
+            .checked(filter.revoked)
+            .label(tr("已吊销", "Revoked"))
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.key_filter.revoked = *checked;
+                cx.notify();
+            }));
+
         let keys_body: gpui_kit::AnyElement = if self.keys.is_empty() {
             div()
                 .rounded_lg()
@@ -1896,7 +2002,7 @@ impl AppRoot {
                 .child(div().flex_1().min_w(px(0.)).child(tr("用量", "Usage")))
                 .child(div().w(px(COL_ACTIONS)).child(tr("操作", "Actions")));
 
-            let rows = self.keys.iter().map(|key| {
+            let rows = visible_keys.iter().copied().map(|key| {
                 let id_copy = key.id.clone();
                 let name_copy = key.name.clone();
                 let id_view = key.id.clone();
@@ -2108,28 +2214,93 @@ impl AppRoot {
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .gap_3()
+                        .flex_wrap()
                         .px(px(16.))
-                        .py(px(12.))
+                        .py(px(10.))
                         .child(
-                            Label::new(tr("密钥列表", "Key list"))
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Label::new(tr("密钥列表", "Key list"))
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    Label::new(key_count_label)
+                                        .text_size(px(11.))
+                                        .text_color(p.muted_fg),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .flex_wrap()
+                                .child(
+                                    Label::new(tr("状态", "Status"))
+                                        .text_size(px(11.))
+                                        .text_color(p.muted_fg),
+                                )
+                                .child(active_filter)
+                                .child(exhausted_filter)
+                                .child(expired_filter)
+                                .child(revoked_filter),
+                        ),
+                )
+                .child(if visible_keys.is_empty() {
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .px(px(16.))
+                        .py(px(32.))
+                        .child(
+                            Icon::new(IconName::ListFilter)
+                                .size(px(24.))
+                                .text_color(p.muted_fg),
+                        )
+                        .child(
+                            Label::new(tr(
+                                "没有符合当前筛选的密钥",
+                                "No keys match the current filter",
+                            ))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             Label::new(tr_string(
-                                format!("{} 个密钥", self.keys.len()),
                                 format!(
-                                    "{} {}",
-                                    self.keys.len(),
-                                    if self.keys.len() == 1 { "key" } else { "keys" }
+                                    "当前筛选隐藏了 {total_key_count} 个密钥。勾选其他状态，或显示全部。"
+                                ),
+                                format!(
+                                    "{total_key_count} hidden by the current filter. Tick another status or show all."
                                 ),
                             ))
                             .text_size(px(11.))
                             .text_color(p.muted_fg),
-                        ),
-                )
-                .child(header_row)
-                .children(rows)
+                        )
+                        .child(
+                            Button::new("key-filter-show-all")
+                                .small()
+                                .outline()
+                                .icon(IconName::Eye)
+                                .label(tr("显示全部", "Show all"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.key_filter = KeyStatusFilter::all();
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .w_full()
+                        .child(header_row)
+                        .children(rows)
+                        .into_any_element()
+                })
                 .into_any_element()
         };
 
@@ -3116,5 +3287,27 @@ impl AppRoot {
             .child(connect_card)
             .child(details)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeyStatusFilter;
+
+    #[test]
+    fn key_status_filter_hides_only_revoked_by_default() {
+        let default = KeyStatusFilter::default();
+        assert!(default.matches("active"));
+        assert!(default.matches("exhausted"));
+        assert!(default.matches("expired"));
+        assert!(!default.matches("revoked"));
+        // Unknown/future statuses stay visible instead of silently vanishing.
+        assert!(default.matches("future-status"));
+
+        let all = KeyStatusFilter::all();
+        assert!(all.matches("active"));
+        assert!(all.matches("exhausted"));
+        assert!(all.matches("expired"));
+        assert!(all.matches("revoked"));
     }
 }
