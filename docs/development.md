@@ -56,7 +56,7 @@ D:\apps\Vaultkey\uninstall.exe /S
 
 | 添加上游并测试连接 | 新建密钥（自定义过期时间） |
 |---|---|
-| ![上游测试](screenshots/providers-test.png) | ![自定义过期时间](screenshots/custom-expiry.png) |
+| ![上游服务](screenshots/providers-test.png) | ![自定义过期时间](screenshots/custom-expiry.png) |
 
 | DeepSeek 模型快捷选择（默认 `deepseek-flash`） |
 |---|

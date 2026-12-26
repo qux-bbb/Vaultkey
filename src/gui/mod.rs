@@ -298,22 +298,23 @@ fn status_style(status: &str, p: Palette) -> (&'static str, Hsla) {
 fn status_pill(p: Palette, status: &str) -> impl IntoElement {
     let (label, color) = status_style(status, p);
     div()
-        .px(px(9.))
-        .py(px(3.))
+        .px(px(10.))
+        .py(px(4.))
         .rounded_full()
-        .bg(p.muted)
+        .bg(color.opacity(0.12))
         .text_color(color)
         .text_size(px(11.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .child(label)
 }
 
 fn tag(p: Palette, text: impl Into<String>, color: Hsla) -> impl IntoElement {
+    let _ = p;
     div()
         .px(px(8.))
-        .py(px(2.))
+        .py(px(3.))
         .rounded_full()
-        .bg(p.muted)
+        .bg(color.opacity(0.10))
         .text_color(color)
         .text_size(px(11.))
         .child(text.into())
@@ -327,28 +328,66 @@ pub(crate) fn provider_kind_display(kind: &str) -> &'static str {
     }
 }
 
-fn stat_card(
-    p: Palette,
-    label: &'static str,
-    value: String,
-    hint: &'static str,
-) -> impl IntoElement {
-    v_flex()
-        .id(format!("stat-card-{label}"))
-        .flex_1()
-        .min_w(px(170.))
-        .gap_1()
-        .p_4()
+fn icon_tile(p: Palette, icon: IconName, color: Hsla, size: f32) -> impl IntoElement {
+    let _ = p;
+    h_flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .size(px(size))
         .rounded_lg()
-        .border_1()
-        .border_color(p.border)
-        .child(Label::new(label).text_size(px(12.)).text_color(p.muted_fg))
+        .bg(color.opacity(0.12))
+        .child(Icon::new(icon).size(px(size * 0.48)).text_color(color))
+}
+
+fn page_header(
+    p: Palette,
+    title: &'static str,
+    subtitle: &'static str,
+    actions: impl IntoElement,
+) -> impl IntoElement {
+    h_flex()
+        .justify_between()
+        .items_end()
+        .gap_4()
+        .w_full()
         .child(
-            Label::new(value)
-                .text_size(px(24.))
-                .font_weight(FontWeight::BOLD),
+            v_flex()
+                .gap(px(3.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    Label::new(title)
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(
+                    Label::new(subtitle)
+                        .text_size(px(12.))
+                        .text_color(p.muted_fg),
+                ),
         )
-        .child(Label::new(hint).text_size(px(11.)).text_color(p.muted_fg))
+        .child(h_flex().gap_2().flex_none().child(actions))
+}
+
+fn metric_tile(p: Palette, label: &'static str, value: String) -> impl IntoElement {
+    v_flex()
+        .id(format!("metric-tile-{label}"))
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(2.))
+        .child(
+            Label::new(label)
+                .id(format!("metric-label-{label}"))
+                .text_size(px(11.))
+                .text_color(p.muted_fg),
+        )
+        .child(
+            Label::new(value.clone())
+                .id(format!("metric-value-{label}"))
+                .text_size(px(22.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
 }
 
 fn inline_error(p: Palette, message: String) -> impl IntoElement {
@@ -1262,21 +1301,17 @@ impl AppRoot {
 
         let header = SidebarHeader::new().child(
             h_flex()
-                .gap_2()
+                .gap_3()
                 .items_center()
                 .w_full()
-                .child(
-                    Icon::new(IconName::ShieldCheck)
-                        .text_color(p.primary)
-                        .size(px(24.)),
-                )
+                .child(icon_tile(p, IconName::ShieldCheck, p.primary, 36.))
                 .child(
                     v_flex()
                         .gap(px(1.))
                         .child(
                             Label::new("Vaultkey")
-                                .text_size(px(17.))
-                                .font_weight(FontWeight::BOLD),
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             Label::new(tr("本地 AI 密钥保险库", "Local AI key vault"))
@@ -1347,41 +1382,48 @@ impl AppRoot {
 
         let footer = SidebarFooter::new().child(
             v_flex()
-                .gap_2()
+                .gap_3()
                 .w_full()
+                .child(
+                    v_flex()
+                        .gap(px(3.))
+                        .w_full()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .w_full()
+                                .child(Icon::new(icon).text_color(color).size(px(14.)))
+                                .child(
+                                    Label::new(status_text)
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                        .child(
+                            Label::new(tr_string(
+                                format!(
+                                    "转发 :{}  ·  管理 :{}",
+                                    self.config.proxy_port, self.config.admin_port
+                                ),
+                                format!(
+                                    "Proxy :{}  ·  Admin :{}",
+                                    self.config.proxy_port, self.config.admin_port
+                                ),
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.muted_fg),
+                        ),
+                )
+                .child(div().h(px(1.)).w_full().bg(p.border))
                 .child(h_flex().gap_2().w_full().children([
                     theme_switch.into_any_element(),
                     language_switch.into_any_element(),
-                ]))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(Icon::new(icon).text_color(color).size(px(14.)))
-                        .child(
-                            Label::new(status_text)
-                                .text_size(px(12.))
-                                .text_color(p.foreground),
-                        ),
-                )
-                .child(
-                    Label::new(tr_string(
-                        format!(
-                            "转发 :{}  ·  管理 :{}",
-                            self.config.proxy_port, self.config.admin_port
-                        ),
-                        format!(
-                            "Proxy :{}  ·  Admin :{}",
-                            self.config.proxy_port, self.config.admin_port
-                        ),
-                    ))
-                    .text_size(px(10.))
-                    .text_color(p.muted_fg),
-                ),
+                ])),
         );
 
         Sidebar::new("vaultkey-sidebar")
-            .w(px(232.))
+            .w(px(236.))
             .collapsible(false)
             .header(header)
             .footer(footer)
@@ -1493,49 +1535,34 @@ impl AppRoot {
     fn render_keys(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let p = palette(cx);
         let overview = self.overview.clone();
-        let header = h_flex()
-            .justify_between()
-            .items_start()
-            .gap_4()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        Label::new(tr("虚拟密钥", "Virtual keys"))
-                            .text_size(px(26.))
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .child(
-                        Label::new(tr(
-                            "为不同用途签发独立 key：随时可复制、可设有效期与预算，也可一键吊销。",
-                            "Issue a separate key for each use: copy it anytime, set expiry and limits, or revoke it in one click.",
-                        ))
-                        .text_size(px(13.))
-                        .text_color(p.muted_fg),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("keys-refresh")
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .label(tr("刷新", "Refresh"))
-                            .loading(self.loading)
-                            .disabled(self.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("keys-new")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(tr("新建密钥", "New key"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_create_key_dialog(window, cx)
-                            })),
-                    ),
-            );
+        let header = page_header(
+            p,
+            tr("虚拟密钥", "Virtual keys"),
+            tr(
+                "为不同用途签发独立密钥，管理有效期、额度和用量。",
+                "Issue a key for each use and manage its expiry, limits and usage.",
+            ),
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("keys-refresh")
+                        .ghost()
+                        .icon(IconName::RefreshCw)
+                        .label(tr("刷新", "Refresh"))
+                        .loading(self.loading)
+                        .disabled(self.loading)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                )
+                .child(
+                    Button::new("keys-new")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(tr("新建密钥", "New key"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_create_key_dialog(window, cx)
+                        })),
+                ),
+        );
 
         let recent_card: Option<gpui_kit::AnyElement> = self.recent_secret.as_ref().map(|recent| {
             let secret_copy = recent.secret.clone();
@@ -1563,12 +1590,13 @@ impl AppRoot {
                 )
             };
             v_flex()
-                .gap_2()
+                .gap_3()
                 .w_full()
                 .p_4()
                 .rounded_lg()
                 .border_1()
-                .border_color(p.primary)
+                .border_color(p.primary.opacity(0.35))
+                .bg(p.primary.opacity(0.06))
                 .child(
                     h_flex()
                         .justify_between()
@@ -1642,7 +1670,9 @@ impl AppRoot {
                         .px(px(12.))
                         .py(px(9.))
                         .rounded_md()
-                        .bg(p.muted)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.background)
                         .child(
                             Label::new(recent.secret.clone())
                                 .id("recent-secret-value")
@@ -1668,36 +1698,51 @@ impl AppRoot {
             })
             .unwrap_or((0, 0, 0, 0, 0));
 
-        let stats = h_flex().gap_3().items_stretch().children([
-            stat_card(
-                p,
-                tr("活跃密钥", "Active keys"),
-                format!("{active_count} / {key_count}"),
-                tr("活跃 / 全部", "Active / total"),
+        let overview_card = v_flex()
+            .gap_5()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .w(px(340.))
+            .flex_none()
+            .child(
+                h_flex().justify_between().items_center().child(
+                    Label::new(tr("概览", "Overview"))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
             )
-            .into_any_element(),
-            stat_card(
-                p,
-                tr("累计请求", "Total requests"),
-                thousands(requests),
-                tr("经过本机代理的请求", "Requests through the local proxy"),
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .child(metric_tile(
+                        p,
+                        tr("活跃密钥", "Active keys"),
+                        format!("{active_count} / {key_count}"),
+                    ))
+                    .child(metric_tile(
+                        p,
+                        tr("累计请求", "Total requests"),
+                        thousands(requests),
+                    )),
             )
-            .into_any_element(),
-            stat_card(
-                p,
-                tr("累计 Token", "Total tokens"),
-                thousands(tokens),
-                tr("按上游返回的 usage 累计", "Summed from upstream usage"),
-            )
-            .into_any_element(),
-            stat_card(
-                p,
-                tr("上游服务", "Upstreams"),
-                provider_count.to_string(),
-                tr("已配置的上游", "Configured services"),
-            )
-            .into_any_element(),
-        ]);
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .child(metric_tile(
+                        p,
+                        tr("累计 Token", "Total tokens"),
+                        thousands(tokens),
+                    ))
+                    .child(metric_tile(
+                        p,
+                        tr("上游服务", "Upstreams"),
+                        provider_count.to_string(),
+                    )),
+            );
 
         let total_14d: i64 = self.daily.iter().map(|d| d.total_tokens).sum();
         let has_usage = self.daily.iter().any(|d| d.total_tokens > 0);
@@ -1711,7 +1756,7 @@ impl AppRoot {
             .collect();
         let chart_body: gpui_kit::AnyElement = if has_usage {
             div()
-                .h(px(150.))
+                .h(px(116.))
                 .w_full()
                 .child(
                     BarChart::new(chart_data)
@@ -1733,14 +1778,14 @@ impl AppRoot {
                 .into_any_element()
         } else {
             v_flex()
-                .h(px(150.))
+                .h(px(116.))
                 .w_full()
                 .items_center()
                 .justify_center()
                 .child(
                     Label::new(tr(
-                        "暂无用量：让客户端通过本机代理发起请求后，这里会显示每日 token 趋势。",
-                        "No usage yet: once clients send requests through the local proxy, daily token trends appear here.",
+                        "暂无用量：通过代理发起请求后，这里会显示每日趋势。",
+                        "No usage yet: daily trends appear after requests go through the proxy.",
                     ))
                     .text_size(px(12.))
                     .text_color(p.muted_fg),
@@ -1748,6 +1793,8 @@ impl AppRoot {
                 .into_any_element()
         };
         let chart_card = v_flex()
+            .flex_1()
+            .min_w(px(420.))
             .gap_3()
             .p_4()
             .rounded_lg()
@@ -1758,7 +1805,7 @@ impl AppRoot {
                     .justify_between()
                     .items_center()
                     .child(
-                        Label::new(tr("近 14 天 Token 用量", "Token usage · last 14 days"))
+                        Label::new(tr("近 14 天用量", "Usage · last 14 days"))
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
@@ -1772,6 +1819,13 @@ impl AppRoot {
                     ),
             )
             .child(chart_body);
+        let insights = h_flex()
+            .w_full()
+            .gap_4()
+            .items_start()
+            .flex_wrap()
+            .child(overview_card)
+            .child(chart_card);
 
         let keys_body: gpui_kit::AnyElement = if self.keys.is_empty() {
             div()
@@ -1882,7 +1936,7 @@ impl AppRoot {
                         thousands(key.usage.requests)
                     ),
                     format!(
-                        "In {} · Out {} · {} requests",
+                        "In {} · Out {} · {} req",
                         thousands(key.usage.input_tokens),
                         thousands(key.usage.output_tokens),
                         thousands(key.usage.requests)
@@ -2050,6 +2104,30 @@ impl AppRoot {
                 .border_color(p.border)
                 .w_full()
                 .overflow_hidden()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .px(px(16.))
+                        .py(px(12.))
+                        .child(
+                            Label::new(tr("密钥列表", "Key list"))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            Label::new(tr_string(
+                                format!("{} 个密钥", self.keys.len()),
+                                format!(
+                                    "{} {}",
+                                    self.keys.len(),
+                                    if self.keys.len() == 1 { "key" } else { "keys" }
+                                ),
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.muted_fg),
+                        ),
+                )
                 .child(header_row)
                 .children(rows)
                 .into_any_element()
@@ -2057,21 +2135,21 @@ impl AppRoot {
 
         v_flex()
             .w_full()
-            .p_6()
-            .gap_5()
+            .px(px(28.))
+            .py(px(24.))
+            .gap_4()
             .child(header)
             .when_some(
                 self.error.clone().filter(|_| !self.connected),
                 |element, message: String| element.child(inline_error(p, message)),
             )
             .when_some(recent_card, |element, card| element.child(card))
-            .child(stats)
-            .child(chart_card)
+            .child(insights)
             .child(keys_body)
             .child(
                 Label::new(tr(
-                    "只统计经过 Vaultkey 本机代理的流量。上游未返回 usage 的请求会标注为缺少用量，不按 0 混淆。",
-                    "Only traffic through the Vaultkey local proxy is counted. Requests where the upstream omits usage are flagged as missing, not treated as zero.",
+                    "只统计经过 Vaultkey 本机代理的流量；上游未返回 usage 的请求会单独标注。",
+                    "Only traffic through the Vaultkey local proxy is counted; requests without upstream usage are flagged separately.",
                 ))
                 .text_size(px(11.))
                 .text_color(p.muted_fg),
@@ -2083,49 +2161,34 @@ impl AppRoot {
 
     fn render_providers(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let p = palette(cx);
-        let header = h_flex()
-            .justify_between()
-            .items_start()
-            .gap_4()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        Label::new(tr("上游服务", "Upstreams"))
-                            .text_size(px(26.))
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .child(
-                        Label::new(tr(
-                            "保存各家模型的真实 API key，并用测试连接确认它当前可用。",
-                            "Store the real API key for each provider and confirm it works with a connection test.",
-                        ))
-                            .text_size(px(13.))
-                            .text_color(p.muted_fg),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("providers-refresh")
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .label(tr("刷新", "Refresh"))
-                            .loading(self.loading)
-                            .disabled(self.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("providers-new")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(tr("添加上游服务", "Add upstream"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_provider_dialog(None, window, cx)
-                            })),
-                    ),
-            );
+        let header = page_header(
+            p,
+            tr("上游服务", "Upstreams"),
+            tr(
+                "管理真实上游地址、密钥与可用性。",
+                "Manage real upstream endpoints, credentials and availability.",
+            ),
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("providers-refresh")
+                        .ghost()
+                        .icon(IconName::RefreshCw)
+                        .label(tr("刷新", "Refresh"))
+                        .loading(self.loading)
+                        .disabled(self.loading)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                )
+                .child(
+                    Button::new("providers-new")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(tr("添加上游服务", "Add upstream"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_provider_dialog(None, window, cx)
+                        })),
+                ),
+        );
 
         let test_panel = self.test_result.clone().map(|(name, test)| {
             let color = if test.ok { p.success } else { p.danger };
@@ -2153,7 +2216,8 @@ impl AppRoot {
                 .p_4()
                 .rounded_lg()
                 .border_1()
-                .border_color(color)
+                .border_color(color.opacity(0.45))
+                .bg(color.opacity(0.06))
                 .w_full()
                 .child(
                     h_flex()
@@ -2176,7 +2240,7 @@ impl AppRoot {
                                 )
                                 .child(
                                     Label::new(heading)
-                                        .text_size(px(13.))
+                                        .text_size(px(12.))
                                         .font_weight(FontWeight::SEMIBOLD),
                                 ),
                         )
@@ -2204,7 +2268,9 @@ impl AppRoot {
                             .overflow_y_scrollbar()
                             .p_3()
                             .rounded_md()
-                            .bg(p.muted)
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.background)
                             .child(
                                 Label::new(raw)
                                     .text_size(px(11.))
@@ -2261,7 +2327,7 @@ impl AppRoot {
                 )
                 .into_any_element()
         } else {
-            let cards = self.providers.iter().map(|provider| {
+            let cards = self.providers.iter().enumerate().map(|(index, provider)| {
                 let id_switch = provider.id.clone();
                 let id_test = provider.id.clone();
                 let name_test = provider.name.clone();
@@ -2342,12 +2408,12 @@ impl AppRoot {
 
                 v_flex()
                     .id(format!("provider-card-{}", provider.id))
-                    .gap_2()
+                    .gap_3()
                     .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(p.border)
                     .w_full()
+                    .when(index > 0, |element| {
+                        element.border_t_1().border_color(p.border)
+                    })
                     .child(
                         h_flex()
                             .justify_between()
@@ -2360,12 +2426,23 @@ impl AppRoot {
                                     .flex_wrap()
                                     .flex_1()
                                     .min_w(px(0.))
+                                    .child(icon_tile(p, IconName::Server, p.primary, 32.))
                                     .child(
                                         Label::new(provider.name.clone())
-                                            .text_size(px(15.))
+                                            .text_size(px(14.))
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
-                                    .child(tag(p, provider_kind_display(&provider.kind), p.primary))
+                                    .when(
+                                        provider_kind_display(&provider.kind)
+                                            != provider.name.as_str(),
+                                        |element| {
+                                            element.child(tag(
+                                                p,
+                                                provider_kind_display(&provider.kind),
+                                                p.primary,
+                                            ))
+                                        },
+                                    )
                                     .when(!provider.enabled, |element| {
                                         element.child(tag(p, tr("已停用", "Disabled"), p.muted_fg))
                                     }),
@@ -2439,7 +2516,7 @@ impl AppRoot {
                                 Button::new(format!("provider-delete-{}", provider.id))
                                     .small()
                                     .danger()
-                                    .outline()
+                                    .ghost()
                                     .icon(IconName::Trash)
                                     .label(tr("删除", "Delete"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2455,29 +2532,35 @@ impl AppRoot {
                     .into_any_element()
             });
 
-            v_flex().gap_3().w_full().children(cards).into_any_element()
+            v_flex()
+                .w_full()
+                .rounded_lg()
+                .border_1()
+                .border_color(p.border)
+                .overflow_hidden()
+                .children(cards)
+                .into_any_element()
         };
 
         v_flex()
             .w_full()
-            .p_6()
-            .gap_5()
+            .px(px(28.))
+            .py(px(24.))
+            .gap_4()
             .child(header)
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(p.muted)
-                    .child(Icon::new(IconName::ShieldCheck).text_color(p.success).size(px(15.)))
+                    .py(px(2.))
+                    .child(Icon::new(IconName::ShieldCheck).text_color(p.success).size(px(14.)))
                     .child(
                         Label::new(tr(
-                            "上游 API key 以 ChaCha20-Poly1305 加密保存，主密钥由系统凭据保护；列表只显示尾号，需要时可点「查看密钥」查看并复制。",
-                            "Upstream keys are encrypted with ChaCha20-Poly1305 and protected by system credentials. Only key tails are shown; click “View key” to reveal and copy.",
+                            "上游 API key 以 ChaCha20-Poly1305 加密保存，主密钥由系统凭据保护；列表只显示尾号。",
+                            "Upstream API keys are encrypted with ChaCha20-Poly1305 and protected by system credentials; only tails are shown.",
                         ))
-                        .text_size(px(12.))
-                        .text_color(p.foreground),
+                        .text_size(px(11.))
+                        .text_color(p.muted_fg),
                     ),
             )
             .when_some(
@@ -2523,46 +2606,78 @@ impl AppRoot {
                 "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-flash\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}'"
             ),
         );
-
-        let header = v_flex()
-            .gap_1()
-            .child(
-                Label::new(tr("接入与状态", "Connect & status"))
-                    .text_size(px(26.))
-                    .font_weight(FontWeight::BOLD),
-            )
-            .child(
-                Label::new(tr(
-                    "把任何 OpenAI 兼容客户端的 Base URL 指向本机，用虚拟密钥替代真实 API key。",
-                    "Point any OpenAI-compatible client's Base URL at this machine and use a virtual key instead of the real API key.",
-                ))
-                .text_size(px(13.))
-                .text_color(p.muted_fg),
-            );
+        let header = page_header(
+            p,
+            tr("接入与状态", "Connect & status"),
+            tr(
+                "接入地址、局域网访问与后台网关。",
+                "Connection details, LAN access and the background gateway.",
+            ),
+            h_flex()
+                .gap_2()
+                .items_center()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded_full()
+                .bg(p.success.opacity(0.12))
+                .child(div().size(px(7.)).rounded_full().bg(p.success))
+                .child(
+                    Label::new(tr("后台代理运行中", "Proxy running"))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.success),
+                ),
+        );
 
         let copy_base = proxy_base.clone();
         let copy_curl = curl_example.clone();
-        let local_hint = (lan_enabled && local_proxy_base != proxy_base).then(|| {
-            Label::new(tr_string(
+        let scope_note = if lan_enabled {
+            tr_string(
                 format!("本机地址：{local_proxy_base}"),
                 format!("Local address: {local_proxy_base}"),
-            ))
-            .text_size(px(11.))
-            .text_color(p.muted_fg)
-            .into_any_element()
-        });
+            )
+        } else {
+            tr(
+                "仅本机可访问；需要其他设备使用时，请开启局域网访问。",
+                "Loopback only. Enable LAN access for other devices.",
+            )
+            .to_string()
+        };
 
         let connect_card = v_flex()
-            .gap_3()
+            .gap_4()
             .p_4()
             .rounded_lg()
             .border_1()
             .border_color(p.border)
             .w_full()
             .child(
-                Label::new(tr("1 · 接入地址", "1 · Connection"))
-                    .text_size(px(12.))
-                    .text_color(p.muted_fg),
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(icon_tile(p, IconName::PlugZap, p.primary, 36.))
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                Label::new(tr("接入地址", "Base URL"))
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                Label::new(tr(
+                                    "OpenAI 兼容客户端连接这个地址",
+                                    "Point your OpenAI-compatible client here",
+                                ))
+                                .text_size(px(11.))
+                                .text_color(p.muted_fg),
+                            ),
+                    )
+                    .when(lan_enabled, |element| {
+                        element.child(tag(p, tr("局域网", "LAN"), p.primary))
+                    }),
             )
             .child(
                 h_flex()
@@ -2573,12 +2688,12 @@ impl AppRoot {
                             .flex_1()
                             .min_w(px(0.))
                             .px(px(12.))
-                            .py(px(9.))
+                            .py(px(11.))
                             .rounded_md()
                             .bg(p.muted)
                             .child(
                                 Label::new(proxy_base.clone())
-                                    .text_size(px(13.))
+                                    .text_size(px(14.))
                                     .font_family("Consolas"),
                             ),
                     )
@@ -2600,45 +2715,36 @@ impl AppRoot {
                             })),
                     ),
             )
-            .when_some(local_hint, |element, hint| element.child(hint))
             .child(
-                    Label::new(tr(
-                        "API Key 一栏填写在「密钥」页创建的虚拟密钥（vk_ 开头）。真实上游 key 只保存在 Vaultkey 里，客户端永远看不到。",
-                        "Put a virtual key created on the Keys page (starting with vk_) in the API Key field. The real upstream key stays in Vaultkey and is never exposed to clients.",
-                    ))
-                    .text_size(px(12.))
+                Label::new(scope_note)
+                    .text_size(px(11.))
                     .text_color(p.muted_fg),
             )
             .child(
-                Label::new(tr("调用示例", "Example request"))
-                    .text_size(px(12.))
-                    .text_color(p.muted_fg),
+                Label::new(tr(
+                    "API Key 填「密钥」页创建的虚拟密钥（vk_ 开头）；真实上游 key 不会发给客户端。",
+                    "Use a virtual key created on the Keys page (starts with vk_) as the API Key; the real upstream key is never sent to clients.",
+                ))
+                .text_size(px(12.))
+                .text_color(p.muted_fg),
             )
+            .child(div().h(px(1.)).w_full().bg(p.border))
             .child(
                 h_flex()
-                    .items_start()
-                    .gap_2()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .id("curl-example")
-                            .p_3()
-                            .rounded_md()
-                            .bg(p.muted)
-                            .child(
-                                Label::new(curl_example.clone())
-                                    .text_size(px(11.))
-                                    .font_family("Consolas")
-                                    .text_color(p.foreground),
-                            ),
+                        Label::new(tr("调用示例", "Example request"))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
                     )
                     .child(
                         Button::new("copy-curl")
                             .ghost()
                             .small()
                             .icon(IconName::Copy)
-                            .label(tr("复制", "Copy"))
+                            .label(tr("复制示例", "Copy example"))
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_curl.clone(),
@@ -2656,12 +2762,26 @@ impl AppRoot {
                     ),
             )
             .child(
+                div()
+                    .id("curl-example")
+                    .w_full()
+                    .p_3()
+                    .rounded_md()
+                    .bg(p.muted)
+                    .child(
+                        Label::new(curl_example.clone())
+                            .text_size(px(11.))
+                            .font_family("Consolas")
+                            .text_color(p.foreground),
+                    ),
+            )
+            .child(
                 Label::new(tr(
-                    "当前版本支持 POST /v1/chat/completions（流式与非流式）以及 GET /v1/models 透传；Anthropic / Gemini 原生协议暂不在此范围。",
-                    "This version supports POST /v1/chat/completions (streaming and non-streaming) and GET /v1/models passthrough; native Anthropic / Gemini protocols are not in scope yet.",
+                    "支持 POST /v1/chat/completions（流式与非流式）与 GET /v1/models；Anthropic / Gemini 原生协议暂不支持。",
+                    "Supports POST /v1/chat/completions (streaming and non-streaming) and GET /v1/models; native Anthropic / Gemini protocols are not supported yet.",
                 ))
-                    .text_size(px(11.))
-                    .text_color(p.muted_fg),
+                .text_size(px(11.))
+                .text_color(p.muted_fg),
             );
 
         let lan_switch = Switch::new("lan-access-switch")
@@ -2672,42 +2792,52 @@ impl AppRoot {
                 this.set_lan_access_async(*checked, cx);
             }));
         let mut lan_card = v_flex()
+            .flex_1()
+            .min_w(px(420.))
             .gap_3()
             .p_4()
             .rounded_lg()
             .border_1()
             .border_color(p.border)
-            .w_full()
             .child(
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .gap_4()
+                    .gap_3()
+                    .w_full()
                     .child(
-                        v_flex()
-                            .gap_1()
+                        h_flex()
+                            .gap_3()
+                            .items_center()
                             .flex_1()
                             .min_w(px(0.))
+                            .child(icon_tile(p, IconName::Wifi, p.primary, 36.))
                             .child(
-                                Label::new(tr("2 · 局域网访问", "2 · LAN access"))
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                Label::new(tr(
-                                    "允许同一局域网的手机或电脑使用代理；管理 API 始终只监听 127.0.0.1。",
-                                    "Let phones or computers on the same LAN use the proxy; the admin API always listens on 127.0.0.1 only.",
-                                ))
-                                .text_size(px(11.))
-                                .text_color(p.muted_fg),
+                                v_flex()
+                                    .gap(px(2.))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(
+                                        Label::new(tr("局域网访问", "LAN access"))
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Label::new(tr(
+                                            "让同一局域网的设备使用代理；管理 API 始终仅本机。",
+                                            "Let devices on the same LAN use the proxy; the admin API stays local.",
+                                        ))
+                                        .text_size(px(11.))
+                                        .text_color(p.muted_fg),
+                                    ),
                             ),
                     )
                     .child(lan_switch),
             )
             .child(
                 Label::new(tr(
-                    "安全限制：仅接受本机、私有网段、链路本地与共享地址段（含 Tailscale）的连接，公网来源会被拒绝。LAN 模式为明文 HTTP，仅建议在可信的专用网络使用；跨公网请走 HTTPS 隧道或反向代理。",
-                    "Security: only loopback, private, link-local and shared address ranges (including Tailscale) are accepted; public peers are rejected. LAN mode uses plain HTTP and is intended for trusted private networks only — use an HTTPS tunnel or reverse proxy for remote access across the internet.",
+                    "安全限制：仅接受本机、私有网段、链路本地与共享地址段（含 Tailscale）；LAN 为明文 HTTP，仅建议在可信专用网络使用，跨公网请走 HTTPS 隧道或反向代理。",
+                    "Security: only loopback, private, link-local and shared ranges (including Tailscale) are accepted. LAN uses plain HTTP for trusted private networks only; use an HTTPS tunnel or reverse proxy across the internet.",
                 ))
                 .text_size(px(11.))
                 .text_color(p.muted_fg),
@@ -2725,9 +2855,15 @@ impl AppRoot {
         if lan_enabled {
             if lan_base.is_none() {
                 lan_card = lan_card.child(
-                    Label::new(tr(
-                        "未能自动检测局域网 IP。请在命令行运行 ipconfig 查看本机 IPv4 地址，其他设备使用 http://<该 IP>:8787/v1。",
-                        "Could not detect a LAN IP automatically. Run ipconfig to find this machine's IPv4 address; other devices should use http://<that IP>:8787/v1.",
+                    Label::new(tr_string(
+                        format!(
+                            "未能自动检测局域网 IP。请运行 ipconfig 查找本机 IPv4 地址；其他设备使用 http://<该 IP>:{}/v1。",
+                            self.config.proxy_port
+                        ),
+                        format!(
+                            "Could not detect a LAN IP automatically. Run ipconfig to find this machine's IPv4 address; other devices should use http://<that IP>:{}/v1.",
+                            self.config.proxy_port
+                        ),
                     ))
                     .text_size(px(11.))
                     .text_color(p.warning),
@@ -2808,10 +2944,15 @@ impl AppRoot {
         let status_row = |label: &'static str, value: String| -> gpui_kit::AnyElement {
             h_flex()
                 .id(format!("status-row-{label}"))
-                .justify_between()
-                .gap_4()
+                .gap_3()
                 .items_start()
-                .child(Label::new(label).text_size(px(12.)).text_color(p.muted_fg))
+                .w_full()
+                .child(
+                    div()
+                        .w(px(96.))
+                        .flex_none()
+                        .child(Label::new(label).text_size(px(11.)).text_color(p.muted_fg)),
+                )
                 .child(
                     div().flex_1().min_w(px(0.)).child(
                         Label::new(value)
@@ -2823,34 +2964,89 @@ impl AppRoot {
         };
 
         let status_card = v_flex()
+            .flex_1()
+            .min_w(px(420.))
             .gap_3()
             .p_4()
             .rounded_lg()
             .border_1()
             .border_color(p.border)
-            .w_full()
             .child(
                 h_flex()
-                    .justify_between()
-                    .items_center()
                     .gap_3()
+                    .items_center()
+                    .child(icon_tile(p, IconName::Server, p.primary, 36.))
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                Label::new(tr("后台代理", "Background proxy"))
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                Label::new(tr(
+                                    "关闭窗口后仍持续转发",
+                                    "Keeps forwarding after the window closes",
+                                ))
+                                .text_size(px(11.))
+                                .text_color(p.muted_fg),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(7.))
+                    .w_full()
+                    .child(status_row(
+                        tr("监听地址", "Listen address"),
+                        self.config.proxy_listen_url(),
+                    ))
+                    .child(status_row(
+                        tr("管理 API", "Admin API"),
+                        self.config.admin_api_url(),
+                    )),
+            )
+            .child(div().h(px(1.)).w_full().bg(p.border))
+            .child(
+                v_flex()
+                    .gap(px(5.))
                     .w_full()
                     .child(
-                        Label::new(tr("3 · 后台状态", "3 · Background status"))
-                            .text_size(px(12.))
-                            .text_color(p.muted_fg),
+                        Label::new(tr_string(
+                            format!("v{version} · 启动于 {started}"),
+                            format!("v{version} · started {started}"),
+                        ))
+                        .text_size(px(11.))
+                        .text_color(p.muted_fg),
                     )
                     .child(
-                        Button::new("configure-ports")
-                            .small()
-                            .outline()
-                            .icon(IconName::SquarePen)
-                            .label(tr("配置端口", "Configure ports"))
-                            .loading(self.ports_busy)
-                            .disabled(self.lan_busy || self.ports_busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_port_dialog(window, cx)
-                            })),
+                        Label::new(tr_string(
+                            format!("主密钥保护：{protection_label}"),
+                            format!("Master key: {protection_label}"),
+                        ))
+                        .text_size(px(11.))
+                        .text_color(p.muted_fg),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                Label::new(tr("数据目录：", "Data directory:"))
+                                    .text_size(px(11.))
+                                    .text_color(p.muted_fg),
+                            )
+                            .child(
+                                div().flex_1().min_w(px(0.)).child(
+                                    Label::new(data_dir)
+                                        .text_size(px(11.))
+                                        .font_family("Consolas")
+                                        .text_color(p.muted_fg),
+                                ),
+                            ),
                     ),
             )
             .when(self.ports_busy, |element| {
@@ -2863,40 +3059,35 @@ impl AppRoot {
                     .text_color(p.warning),
                 )
             })
-            .child(status_row(
-                tr("运行状态", "State"),
-                if self.connected {
-                    tr("运行中", "Running").to_string()
-                } else {
-                    tr("未连接", "Not connected").to_string()
-                },
-            ))
-            .child(status_row(
-                tr("监听地址", "Listen address"),
-                self.config.proxy_listen_url(),
-            ))
-            .child(status_row(tr("管理 API", "Admin API"), self.config.admin_api_url()))
-            .child(status_row(
-                tr("主密钥保护", "Master key protection"),
-                protection_label,
-            ))
-            .child(status_row(tr("后台启动时间", "Proxy started"), started))
-            .child(status_row(tr("数据目录", "Data directory"), data_dir))
-            .child(status_row(tr("版本", "Version"), version))
             .child(
                 Label::new(tr(
-                    "关闭本窗口后后台代理继续运行，已接入的客户端不会中断。如需停止转发，请点击下方按钮。",
-                    "Closing this window leaves the background proxy running, so connected clients keep working. To stop forwarding, use the button below.",
+                    "关闭窗口不会停止转发。需要停止或更换端口，请使用下方按钮。",
+                    "Closing the window does not stop forwarding. Use the buttons below to stop the proxy or change ports.",
                 ))
-                .text_size(px(12.))
+                .text_size(px(11.))
                 .text_color(p.muted_fg),
             )
             .child(
                 h_flex()
-                    .justify_end()
+                    .justify_between()
+                    .items_center()
                     .gap_2()
+                    .w_full()
+                    .child(
+                        Button::new("configure-ports")
+                            .small()
+                            .outline()
+                            .icon(IconName::SquarePen)
+                            .label(tr("配置端口", "Configure ports"))
+                            .loading(self.ports_busy)
+                            .disabled(self.lan_busy || self.ports_busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_port_dialog(window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("stop-daemon")
+                            .small()
                             .danger()
                             .outline()
                             .icon(IconName::Power)
@@ -2908,14 +3099,22 @@ impl AppRoot {
                     ),
             );
 
+        let details = h_flex()
+            .w_full()
+            .gap_4()
+            .items_start()
+            .flex_wrap()
+            .child(status_card)
+            .child(lan_card);
+
         v_flex()
             .w_full()
-            .p_6()
-            .gap_5()
+            .px(px(28.))
+            .py(px(24.))
+            .gap_4()
             .child(header)
             .child(connect_card)
-            .child(lan_card)
-            .child(status_card)
+            .child(details)
             .into_any_element()
     }
 }
