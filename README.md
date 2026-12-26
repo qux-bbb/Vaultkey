@@ -30,26 +30,6 @@
 
 安装包与可执行文件尚未签名，Windows 可能弹出 SmartScreen 提示。卸载不会删除 `%APPDATA%\Vaultkey` 中的密钥与用量数据。下载后可用 `Get-FileHash .\Vaultkey-Setup-0.1.0.exe -Algorithm SHA256` 对照 `SHA256SUMS.txt` 校验。开发构建与重新打包步骤见 [开发与验证](docs/development.md#打包与发布)。
 
-## 快速开始（从源码运行）
-
-要求：Windows 10+、MSVC Rust 工具链（`cargo` / `rustc` 1.90+）与 Visual Studio C++ Build Tools。
-
-```powershell
-cargo build
-.\target\debug\vaultkey.exe
-# 或
-cargo run
-```
-
-默认启动桌面界面，GUI 会自动拉起后台 `vaultkey serve`。默认端口：
-
-| 用途 | 地址 |
-|---|---|
-| 转发入口（客户端用） | `http://127.0.0.1:8787/v1` |
-| 管理 API（仅回环，需令牌） | `http://127.0.0.1:8788/admin` |
-
-代理默认只监听本机。需要让手机或局域网电脑访问时，在「接入与状态」页开启「允许局域网访问」，并按提示完成 Windows 防火墙放行。**LAN 模式是明文 HTTP，仅建议在可信专用网络使用；跨公网请使用 HTTPS 隧道或反向代理。**
-
 ## 第一次接入
 
 1. 在「上游服务」添加上游，填写 Base URL 与 API key，并用「测试连接」确认可用。
@@ -67,7 +47,7 @@ cargo run
 
 ## 更多文档
 
-- [使用指南](docs/guide.md)：功能清单、首次接入、CLI / 环境变量、局域网与界面设置
+- [使用指南](docs/guide.md)：功能清单、从源码运行、首次接入、CLI / 环境变量、局域网与界面设置
 - [安全模型与边界](docs/security.md)：加密与鉴权、LAN 限制、数据文件、当前范围
 - [开发与验证](docs/development.md)：构建检查、安装包打包、测试清单、界面截图、代码结构
 - [接口参考](docs/api.md)：管理 API 与代理端点
