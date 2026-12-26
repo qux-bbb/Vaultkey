@@ -964,6 +964,150 @@ impl Render for KeyEditForm {
 }
 
 // ---------------------------------------------------------------------------
+// Network port settings form
+// ---------------------------------------------------------------------------
+
+pub(super) struct PortForm {
+    root: Entity<AppRoot>,
+    proxy_port: Entity<InputState>,
+    admin_port: Entity<InputState>,
+    error: Option<String>,
+}
+
+impl PortForm {
+    pub(super) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        root: Entity<AppRoot>,
+        proxy_port: u16,
+        admin_port: u16,
+    ) -> Self {
+        let proxy_port_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(proxy_port.to_string()));
+        let admin_port_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(admin_port.to_string()));
+        Self {
+            root,
+            proxy_port: proxy_port_input,
+            admin_port: admin_port_input,
+            error: None,
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parse = |raw: String, label: &str| -> Result<u16, String> {
+            let raw = raw.trim();
+            match raw.parse::<u16>() {
+                Ok(port) if port > 0 => Ok(port),
+                _ => Err(tr_string(
+                    format!("{label}需要是 1–65535 之间的整数"),
+                    format!("{label} must be an integer between 1 and 65535"),
+                )),
+            }
+        };
+        let proxy_port = match parse(
+            self.proxy_port.read(cx).value().to_string(),
+            tr("转发端口", "Proxy port"),
+        ) {
+            Ok(port) => port,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let admin_port = match parse(
+            self.admin_port.read(cx).value().to_string(),
+            tr("管理 API 端口", "Admin API port"),
+        ) {
+            Ok(port) => port,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        if proxy_port == admin_port {
+            self.error = Some(
+                tr(
+                    "转发端口和管理 API 端口不能相同",
+                    "The proxy port and admin API port must be different",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let current = self.root.read(cx).config.clone();
+        if proxy_port == current.proxy_port && admin_port == current.admin_port {
+            self.error = Some(tr("端口没有变化", "The ports are unchanged").into());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        window.close_dialog(cx);
+        self.root.update(cx, |root, cx| {
+            root.set_ports_async(proxy_port, admin_port, cx);
+        });
+    }
+}
+
+impl Render for PortForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        v_flex()
+            .gap_4()
+            .w_full()
+            .child(labeled(
+                p,
+                tr("转发端口（给客户端用）", "Proxy port (for clients)"),
+                Input::new(&self.proxy_port),
+            ))
+            .child(labeled(
+                p,
+                tr("管理 API 端口（仅本机）", "Admin API port (loopback only)"),
+                Input::new(&self.admin_port),
+            ))
+            .child(hint(
+                p,
+                tr(
+                    "范围 1–65535，两个端口不能相同；默认 8787 / 8788。",
+                    "Range 1–65535; the two ports must differ; defaults are 8787 / 8788.",
+                ),
+            ))
+            .child(
+                Label::new(tr(
+                    "应用后后台代理会重启，现有连接会短暂中断。Base URL、调用示例、局域网地址和防火墙放行端口都会切换到新端口。",
+                    "Applying restarts the background proxy and briefly interrupts existing connections. The Base URL, examples, LAN URL and firewall rule port all switch to the new proxy port.",
+                ))
+                .text_size(px(12.))
+                .text_color(p.warning),
+            )
+            .when_some(self.error.clone(), |element, message: String| {
+                element.child(error_box(p, message.as_str()))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("port-form-cancel")
+                            .label(tr("取消", "Cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("port-form-submit")
+                            .primary()
+                            .label(tr("应用并重启", "Apply & restart"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit(window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Provider create / edit form
 // ---------------------------------------------------------------------------
 

@@ -330,7 +330,7 @@ pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
         // CREATE_NO_WINDOW: the daemon must not flash a console window.
         command.creation_flags(0x0800_0000);
     }
-    command.spawn().map_err(|e| {
+    let mut child = command.spawn().map_err(|e| {
         tr_string(
             format!("无法启动后台代理（{}）：{e}", exe.display()),
             format!(
@@ -342,17 +342,26 @@ pub fn ensure_daemon(config: &AppConfig) -> Result<(), String> {
 
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(100));
+        // A child that exits immediately (for example because a port is
+        // already occupied) will never become healthy. Stop waiting instead
+        // of polling a hung third-party listener on the requested port.
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            if health_ok(config) {
+                return Ok(());
+            }
+            break;
+        }
         if health_ok(config) {
             return Ok(());
         }
     }
     Err(tr_string(
         format!(
-            "后台代理未能在 10 秒内就绪。\n最近日志：\n{}",
+            "后台代理未能就绪。\n最近日志：\n{}",
             tail_of_log(&paths.daemon_log_path)
         ),
         format!(
-            "The background proxy did not become ready within 10 seconds.\nRecent log:\n{}",
+            "The background proxy did not become ready.\nRecent log:\n{}",
             tail_of_log(&paths.daemon_log_path)
         ),
     ))

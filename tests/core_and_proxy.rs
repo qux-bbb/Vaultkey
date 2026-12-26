@@ -585,6 +585,8 @@ async fn proxy_end_to_end_with_mock_upstream() {
         data_dir: dir.path().to_path_buf(),
         proxy_port,
         admin_port,
+        proxy_port_explicit: false,
+        admin_port_explicit: false,
         proxy_bind: "127.0.0.1".parse().unwrap(),
         proxy_bind_explicit: false,
     };

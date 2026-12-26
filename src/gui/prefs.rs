@@ -1,8 +1,8 @@
 //! Small, non-secret desktop preferences persisted next to the vault data.
 //!
-//! These only control local presentation (theme, language) and the optional
-//! LAN-access toggle; they contain no credentials and never reach the proxy
-//! or admin API.
+//! These control local presentation (theme, language), the optional LAN-access
+//! toggle and the proxy/admin ports chosen in the desktop app; they contain no
+//! credentials and never reach the proxy or admin API.
 
 use std::path::Path;
 
@@ -49,6 +49,10 @@ pub(crate) struct UiPrefs {
     /// Whether the desktop app should start the proxy on `0.0.0.0` so other
     /// devices on the local network can reach it. Defaults to off.
     pub(crate) lan_access: bool,
+    /// Ports chosen in the desktop app. `None` keeps the resolved defaults
+    /// (useful for older preference files and CLI/environment overrides).
+    pub(crate) proxy_port: Option<u16>,
+    pub(crate) admin_port: Option<u16>,
 }
 
 impl UiPrefs {
@@ -98,6 +102,8 @@ mod tests {
             theme: ThemePref::Light,
             language: Language::En,
             lan_access: true,
+            proxy_port: Some(18787),
+            admin_port: Some(18788),
         };
         prefs.save(dir.path()).unwrap();
         assert_eq!(UiPrefs::load(dir.path()), prefs);
@@ -105,6 +111,19 @@ mod tests {
         assert_eq!(ThemePref::Dark.toggled().mode(), ThemeMode::Light);
         assert_eq!(prefs.language.toggled(), Language::Zh);
         assert!(prefs.lan_access);
+        assert_eq!(prefs.proxy_port, Some(18787));
+        assert_eq!(prefs.admin_port, Some(18788));
+
+        // Older files without the optional port fields keep loading cleanly.
+        std::fs::write(
+            dir.path().join(PREFS_FILE),
+            r#"{"theme":"light","language":"zh","lan_access":true}"#,
+        )
+        .unwrap();
+        let legacy = UiPrefs::load(dir.path());
+        assert_eq!(legacy.theme, ThemePref::Light);
+        assert_eq!(legacy.proxy_port, None);
+        assert_eq!(legacy.admin_port, None);
 
         std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
         assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);

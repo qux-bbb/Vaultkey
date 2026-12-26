@@ -17,7 +17,7 @@ cargo build
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
-- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言偏好的保存与读取、默认值以及损坏配置文件降级。
+- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口偏好的保存与读取、旧版配置缺少端口字段时的兼容、损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
 - `deepseek_uses_current_model_lineup`：DeepSeek 默认模型为 `deepseek-flash`，快捷模型列表为 `deepseek-flash`、`deepseek-v4-pro`。
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
@@ -78,6 +78,10 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|
 | ![局域网访问](screenshots/lan-access.png) |
 
+| 配置端口 |
+|---|
+| ![配置端口](screenshots/port-settings.png) |
+
 | 编辑密钥（名称、有效期、上限） | 轮换密钥确认 |
 |---|---|
 | ![编辑密钥](screenshots/key-edit.png) | ![轮换确认](screenshots/key-rotate-confirm.png) |
@@ -103,11 +107,11 @@ src/
   daemon.rs       serve 进程入口
   gui/
     mod.rs        GPUI Kit 应用根视图、侧边栏、密钥 / 上游 / 接入页
-    forms.rs      新建 / 编辑密钥与上游表单对话框
+    forms.rs      新建 / 编辑密钥、端口设置与上游表单对话框
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
     lan.rs        局域网 IP 探测与 Windows 防火墙放行助手
     i18n.rs       中英文文案选择（tr / tr_string）与当前界面语言
-    prefs.rs      界面偏好（主题、语言、局域网开关）的本地读写，不含任何密钥
+    prefs.rs      界面偏好（主题、语言、端口、局域网开关）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
 scripts/

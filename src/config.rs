@@ -17,6 +17,12 @@ pub struct AppConfig {
     pub data_dir: PathBuf,
     pub proxy_port: u16,
     pub admin_port: u16,
+    /// True when the port came explicitly from the CLI/environment, in which
+    /// case a saved desktop preference must not override it.
+    #[serde(skip)]
+    pub proxy_port_explicit: bool,
+    #[serde(skip)]
+    pub admin_port_explicit: bool,
     /// Address the forwarding proxy listens on. Defaults to `127.0.0.1`
     /// (this machine only); `0.0.0.0` enables access from the local network.
     pub proxy_bind: IpAddr,
@@ -37,12 +43,12 @@ impl AppConfig {
         let data_dir = data_dir
             .or_else(|| std::env::var_os("VAULTKEY_DATA_DIR").map(PathBuf::from))
             .unwrap_or_else(default_data_dir);
-        let proxy_port = proxy_port
-            .or_else(|| env_port("VAULTKEY_PROXY_PORT"))
-            .unwrap_or(DEFAULT_PROXY_PORT);
-        let admin_port = admin_port
-            .or_else(|| env_port("VAULTKEY_ADMIN_PORT"))
-            .unwrap_or(DEFAULT_ADMIN_PORT);
+        let env_proxy_port = env_port("VAULTKEY_PROXY_PORT");
+        let proxy_port_explicit = proxy_port.is_some() || env_proxy_port.is_some();
+        let proxy_port = proxy_port.or(env_proxy_port).unwrap_or(DEFAULT_PROXY_PORT);
+        let env_admin_port = env_port("VAULTKEY_ADMIN_PORT");
+        let admin_port_explicit = admin_port.is_some() || env_admin_port.is_some();
+        let admin_port = admin_port.or(env_admin_port).unwrap_or(DEFAULT_ADMIN_PORT);
         let env_bind = env_ip("VAULTKEY_PROXY_BIND");
         let proxy_bind_explicit = proxy_bind.is_some() || env_bind.is_some();
         let proxy_bind = proxy_bind
@@ -52,6 +58,8 @@ impl AppConfig {
             data_dir,
             proxy_port,
             admin_port,
+            proxy_port_explicit,
+            admin_port_explicit,
             proxy_bind,
             proxy_bind_explicit,
         }
@@ -208,6 +216,8 @@ mod tests {
             data_dir: PathBuf::from("test-data"),
             proxy_port: 8787,
             admin_port: 8788,
+            proxy_port_explicit: false,
+            admin_port_explicit: false,
             proxy_bind: bind.parse().unwrap(),
             proxy_bind_explicit: true,
         }

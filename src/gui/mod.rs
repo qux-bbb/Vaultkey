@@ -41,7 +41,7 @@ use vaultkey::models::{DailyOverview, KeyView, Overview, ProviderView, TestResul
 use vaultkey::util::{format_local, thousands};
 
 use client::{Snapshot, api_client, load_snapshot};
-use forms::{KeyEditForm, KeyForm, ProviderForm};
+use forms::{KeyEditForm, KeyForm, PortForm, ProviderForm};
 use i18n::{set_language, tr, tr_string};
 use prefs::UiPrefs;
 
@@ -66,6 +66,69 @@ fn lan_bind(enabled: bool) -> IpAddr {
     }
 }
 
+/// Gracefully stop the daemon for `old_config`, start it with `new_config`
+/// (possibly different bind address and/or ports), and verify that the new
+/// admin API reports the expected addresses. On failure, best-effort restart
+/// the previous configuration and return its config for the UI to restore.
+fn restart_daemon_for_config(
+    old_config: AppConfig,
+    new_config: AppConfig,
+) -> Result<(AppConfig, Snapshot), (String, AppConfig)> {
+    if let Ok(client) = api_client(&old_config) {
+        let _ = client.shutdown();
+    }
+    for _ in 0..50 {
+        if !client::daemon_healthy(&old_config) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if client::daemon_healthy(&old_config) {
+        return Err((
+            tr(
+                "旧后台代理未能及时停止，网络设置未生效，请重试。",
+                "The old background proxy did not stop in time; network settings were not changed. Please retry.",
+            )
+            .to_string(),
+            old_config,
+        ));
+    }
+    match load_snapshot(&new_config) {
+        Ok(snapshot) => {
+            let applied = snapshot.overview.proxy_bind == new_config.proxy_bind.to_string()
+                && snapshot.overview.proxy_url == new_config.proxy_url()
+                && snapshot.overview.admin_url == new_config.admin_api_url();
+            if !applied {
+                if let Ok(client) = api_client(&new_config) {
+                    let _ = client.shutdown();
+                }
+                for _ in 0..30 {
+                    if !client::daemon_healthy(&new_config) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let _ = load_snapshot(&old_config);
+                return Err((
+                    tr(
+                        "后台代理没有使用新的网络设置，已恢复原设置。",
+                        "The background proxy did not apply the new network settings; the previous settings were restored.",
+                    )
+                    .to_string(),
+                    old_config,
+                ));
+            }
+            Ok((new_config, snapshot))
+        }
+        Err(message) => {
+            // Best effort: bring the daemon back on its previous settings so
+            // the desktop app stays usable after a port conflict.
+            let _ = load_snapshot(&old_config);
+            Err((message, old_config))
+        }
+    }
+}
+
 pub fn run_gui(mut config: AppConfig) -> Result<(), String> {
     let mut startup_prefs = UiPrefs::load(&config.data_dir);
     set_language(startup_prefs.language);
@@ -73,6 +136,23 @@ pub fn run_gui(mut config: AppConfig) -> Result<(), String> {
         startup_prefs.lan_access = !config.proxy_bind.is_loopback();
     } else {
         config.proxy_bind = lan_bind(startup_prefs.lan_access);
+    }
+    // CLI/environment ports win; otherwise restore the ports last applied in
+    // the desktop app. Ignore zero or colliding saved values so a damaged
+    // preference file cannot block startup.
+    if !config.proxy_port_explicit
+        && let Some(port) = startup_prefs
+            .proxy_port
+            .filter(|port| *port > 0 && *port != config.admin_port)
+    {
+        config.proxy_port = port;
+    }
+    if !config.admin_port_explicit
+        && let Some(port) = startup_prefs
+            .admin_port
+            .filter(|port| *port > 0 && *port != config.proxy_port)
+    {
+        config.admin_port = port;
     }
     application()
         // `AllAssets` registers the full Lucide catalog; the smaller default
@@ -322,6 +402,7 @@ pub(crate) struct AppRoot {
     test_result: Option<(String, TestResult)>,
     prefs: UiPrefs,
     lan_busy: bool,
+    ports_busy: bool,
     firewall_busy: bool,
     /// Full value of the key created during this GUI session, shown in a
     /// dismissible card until the user hides it or creates another one.
@@ -365,6 +446,7 @@ impl AppRoot {
             test_result: None,
             prefs,
             lan_busy: false,
+            ports_busy: false,
             firewall_busy: false,
             recent_secret: None,
         }
@@ -409,7 +491,7 @@ impl AppRoot {
     /// loopback only), then restart it and persist the choice. The admin API
     /// always stays on 127.0.0.1; only the forwarding proxy is changed.
     fn set_lan_access_async(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.lan_busy || enabled == self.lan_enabled() {
+        if self.lan_busy || self.ports_busy || enabled == self.lan_enabled() {
             return;
         }
         self.lan_busy = true;
@@ -417,58 +499,9 @@ impl AppRoot {
         let old_config = self.config.clone();
         let mut new_config = old_config.clone();
         new_config.proxy_bind = lan_bind(enabled);
-        let task = cx.background_executor().spawn(async move {
-            if let Ok(client) = api_client(&old_config) {
-                let _ = client.shutdown();
-            }
-            for _ in 0..50 {
-                if !client::daemon_healthy(&old_config) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            if client::daemon_healthy(&old_config) {
-                return Err((
-                    tr(
-                        "旧后台代理未能及时停止，局域网设置未生效，请重试。",
-                        "The old background proxy did not stop in time; LAN settings were not changed. Please retry.",
-                    )
-                    .to_string(),
-                    old_config,
-                ));
-            }
-            match load_snapshot(&new_config) {
-                Ok(snapshot) => {
-                    if snapshot.overview.proxy_bind != new_config.proxy_bind.to_string() {
-                        if let Ok(client) = api_client(&new_config) {
-                            let _ = client.shutdown();
-                        }
-                        for _ in 0..30 {
-                            if !client::daemon_healthy(&new_config) {
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                        }
-                        let _ = load_snapshot(&old_config);
-                        return Err((
-                            tr(
-                                "后台代理没有切换到新的监听地址，已恢复原设置。",
-                                "The background proxy did not switch to the new bind address; the previous setting was restored.",
-                            )
-                            .to_string(),
-                            old_config,
-                        ));
-                    }
-                    Ok((new_config, snapshot))
-                }
-                Err(message) => {
-                    // Best effort: bring the daemon back on its previous bind
-                    // so the desktop app stays usable.
-                    let _ = load_snapshot(&old_config);
-                    Err((message, old_config))
-                }
-            }
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { restart_daemon_for_config(old_config, new_config) });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {
@@ -508,6 +541,85 @@ impl AppRoot {
             });
         })
         .detach();
+    }
+
+    /// Change the forwarding and admin ports. The daemon is restarted only
+    /// after a successful verification on the new admin port; failures roll
+    /// back to the previous configuration and leave the saved prefs untouched.
+    fn set_ports_async(&mut self, proxy_port: u16, admin_port: u16, cx: &mut Context<Self>) {
+        if self.lan_busy || self.ports_busy {
+            return;
+        }
+        if proxy_port == 0 || admin_port == 0 || proxy_port == admin_port {
+            return;
+        }
+        if proxy_port == self.config.proxy_port && admin_port == self.config.admin_port {
+            return;
+        }
+        self.ports_busy = true;
+        cx.notify();
+        let old_config = self.config.clone();
+        let mut new_config = old_config.clone();
+        new_config.proxy_port = proxy_port;
+        new_config.admin_port = admin_port;
+        let task = cx
+            .background_executor()
+            .spawn(async move { restart_daemon_for_config(old_config, new_config) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.ports_busy = false;
+                match result {
+                    Ok((config, snapshot)) => {
+                        this.config = config;
+                        this.prefs.proxy_port = Some(this.config.proxy_port);
+                        this.prefs.admin_port = Some(this.config.admin_port);
+                        if let Err(message) = this.prefs.save(&this.config.data_dir) {
+                            toast(window, NotificationType::Error, message, cx);
+                        }
+                        this.apply_snapshot(Ok(snapshot));
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            tr_string(
+                                format!(
+                                    "端口已更新：转发 {} · 管理 {}",
+                                    this.config.proxy_port, this.config.admin_port
+                                ),
+                                format!(
+                                    "Ports updated: proxy {} · admin {}",
+                                    this.config.proxy_port, this.config.admin_port
+                                ),
+                            ),
+                            cx,
+                        );
+                    }
+                    Err((message, old_config)) => {
+                        this.config = old_config;
+                        toast(window, NotificationType::Error, message, cx);
+                        this.refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_port_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lan_busy || self.ports_busy {
+            return;
+        }
+        let root = cx.entity();
+        let proxy_port = self.config.proxy_port;
+        let admin_port = self.config.admin_port;
+        let form = cx.new(|cx| PortForm::new(window, cx, root, proxy_port, admin_port));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(tr("配置端口", "Configure ports"))
+                .w(px(540.))
+                .child(form.clone())
+        });
     }
 
     #[cfg(windows)]
@@ -1065,6 +1177,7 @@ impl AppRoot {
                     this.test_result = None;
                     this.recent_secret = None;
                     this.lan_busy = false;
+                    this.ports_busy = false;
                     this.firewall_busy = false;
                     toast(
                         window,
@@ -1344,17 +1457,34 @@ impl AppRoot {
                 )
             })
             .child(
-                Button::new("retry-daemon")
-                    .primary()
-                    .icon(IconName::RefreshCw)
-                    .label(if self.loading {
-                        tr("正在启动…", "Starting…")
-                    } else {
-                        tr("启动后台代理", "Start background proxy")
-                    })
-                    .loading(self.loading)
-                    .disabled(self.loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("retry-daemon")
+                            .primary()
+                            .icon(IconName::RefreshCw)
+                            .label(if self.loading {
+                                tr("正在启动…", "Starting…")
+                            } else {
+                                tr("启动后台代理", "Start background proxy")
+                            })
+                            .loading(self.loading)
+                            .disabled(self.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                    .when(!self.loading, |element| {
+                        element.child(
+                            Button::new("offline-configure-ports")
+                                .outline()
+                                .icon(IconName::SquarePen)
+                                .label(tr("配置端口", "Configure ports"))
+                                .disabled(self.lan_busy || self.ports_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_port_dialog(window, cx)
+                                })),
+                        )
+                    }),
             )
     }
 
@@ -2536,7 +2666,7 @@ impl AppRoot {
 
         let lan_switch = Switch::new("lan-access-switch")
             .checked(lan_enabled)
-            .disabled(self.lan_busy)
+            .disabled(self.lan_busy || self.ports_busy)
             .label(tr("允许局域网访问", "Allow LAN access"))
             .on_change(cx.listener(|this, checked, _, cx| {
                 this.set_lan_access_async(*checked, cx);
@@ -2700,10 +2830,39 @@ impl AppRoot {
             .border_color(p.border)
             .w_full()
             .child(
-                Label::new(tr("3 · 后台状态", "3 · Background status"))
-                    .text_size(px(12.))
-                    .text_color(p.muted_fg),
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .child(
+                        Label::new(tr("3 · 后台状态", "3 · Background status"))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .child(
+                        Button::new("configure-ports")
+                            .small()
+                            .outline()
+                            .icon(IconName::SquarePen)
+                            .label(tr("配置端口", "Configure ports"))
+                            .loading(self.ports_busy)
+                            .disabled(self.lan_busy || self.ports_busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_port_dialog(window, cx)
+                            })),
+                    ),
             )
+            .when(self.ports_busy, |element| {
+                element.child(
+                    Label::new(tr(
+                        "正在重启后台代理以应用端口设置…",
+                        "Restarting the background proxy to apply the new ports…",
+                    ))
+                    .text_size(px(11.))
+                    .text_color(p.warning),
+                )
+            })
             .child(status_row(
                 tr("运行状态", "State"),
                 if self.connected {
@@ -2742,6 +2901,7 @@ impl AppRoot {
                             .outline()
                             .icon(IconName::Power)
                             .label(tr("停止后台代理", "Stop background proxy"))
+                            .disabled(self.lan_busy || self.ports_busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_stop_daemon(window, cx)
                             })),
