@@ -16,8 +16,8 @@ const PREFS_FILE: &str = "ui-settings.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ThemePref {
-    #[default]
     Dark,
+    #[default]
     Light,
 }
 
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn theme_preference_roundtrips_and_bad_files_fall_back() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);
+        assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Light);
         assert!(!dir.path().join(PREFS_FILE).exists());
 
         let prefs = UiPrefs {
@@ -126,6 +126,6 @@ mod tests {
         assert_eq!(legacy.admin_port, None);
 
         std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
-        assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Dark);
+        assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Light);
     }
 }
