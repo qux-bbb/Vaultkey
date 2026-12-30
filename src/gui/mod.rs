@@ -40,7 +40,9 @@ use gpui_kit::{
 };
 
 use vaultkey::config::AppConfig;
-use vaultkey::models::{DailyOverview, KeyView, Overview, ProviderView, TestResult};
+use vaultkey::models::{
+    DailyOverview, KeyView, Overview, ProviderView, TestResult, effective_allowed_models,
+};
 use vaultkey::util::{format_local, thousands};
 
 use client::{Snapshot, api_client, load_snapshot};
@@ -579,6 +581,10 @@ pub(crate) struct AppRoot {
     keys: Vec<KeyView>,
     key_filter: KeyStatusFilter,
     key_sort: Option<(KeySortColumn, SortDirection)>,
+    /// Model used in the Connect page's copyable curl example. This only
+    /// chooses an example/snippet; downstream clients still pick their own
+    /// request `model` from the key's effective allowlist.
+    guide_model: Option<String>,
     daily: Vec<DailyOverview>,
     busy_provider: Option<String>,
     test_result: Option<(String, TestResult)>,
@@ -625,6 +631,7 @@ impl AppRoot {
             keys: Vec::new(),
             key_filter: KeyStatusFilter::default(),
             key_sort: None,
+            guide_model: None,
             daily: Vec::new(),
             busy_provider: None,
             test_result: None,
@@ -987,7 +994,13 @@ impl AppRoot {
             return;
         }
         let root = cx.entity();
-        let form = cx.new(|cx| KeyEditForm::new(window, cx, root, key));
+        let provider_allowed_models = self
+            .providers
+            .iter()
+            .find(|provider| provider.id == key.provider_id)
+            .map(|provider| provider.allowed_models.clone())
+            .unwrap_or_default();
+        let form = cx.new(|cx| KeyEditForm::new(window, cx, root, key, provider_allowed_models));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(tr("编辑虚拟密钥", "Edit virtual key"))
@@ -2245,6 +2258,29 @@ impl AppRoot {
                 let key_edit = key.clone();
                 let id_revoke = key.id.clone();
                 let name_revoke = key.name.clone();
+                let key_models = self
+                    .providers
+                    .iter()
+                    .find(|provider| provider.id == key.provider_id)
+                    .map(|provider| {
+                        effective_allowed_models(&provider.allowed_models, &key.allowed_models)
+                    })
+                    .unwrap_or_default();
+                let key_models_label = if key_models.is_empty() {
+                    tr("无可用模型", "No models").to_string()
+                } else if key_models.len() == 1 {
+                    key_models[0].clone()
+                } else {
+                    tr_string(
+                        format!("{} 个模型", key_models.len()),
+                        format!("{} models", key_models.len()),
+                    )
+                };
+                let key_models_color = if key_models.is_empty() {
+                    p.warning
+                } else {
+                    p.muted_fg
+                };
 
                 let expiry = match key.expires_at {
                     Some(ts) => tr_string(
@@ -2375,9 +2411,18 @@ impl AppRoot {
                     )
                     .child(
                         div().w(px(COL_PROVIDER)).flex_none().child(
-                            Label::new(key.provider_name.clone())
-                                .text_size(px(12.))
-                                .text_color(p.foreground),
+                            v_flex()
+                                .gap(px(2.))
+                                .child(
+                                    Label::new(key.provider_name.clone())
+                                        .text_size(px(12.))
+                                        .text_color(p.foreground),
+                                )
+                                .child(
+                                    Label::new(key_models_label)
+                                        .text_size(px(10.))
+                                        .text_color(key_models_color),
+                                ),
                         ),
                     )
                     .child(
@@ -2758,6 +2803,28 @@ impl AppRoot {
                     .text_color(p.muted_fg)
                     .into_any_element(),
                 ];
+                let allowed_label = if provider.allowed_models.is_empty() {
+                    tr(
+                        "允许模型：未配置（不可转发）",
+                        "Allowed models: not configured (forwarding disabled)",
+                    )
+                    .to_string()
+                } else {
+                    tr_string(
+                        format!("允许模型：{}", provider.allowed_models.join("、")),
+                        format!("Allowed models: {}", provider.allowed_models.join(", ")),
+                    )
+                };
+                facts.push(
+                    Label::new(allowed_label)
+                        .text_size(px(11.))
+                        .text_color(if provider.allowed_models.is_empty() {
+                            p.warning
+                        } else {
+                            p.muted_fg
+                        })
+                        .into_any_element(),
+                );
                 if !provider.extra_headers.is_empty() {
                     facts.push(
                         Label::new(tr_string(
@@ -2988,12 +3055,44 @@ impl AppRoot {
             None
         };
         let proxy_base = lan_base.clone().unwrap_or_else(|| local_proxy_base.clone());
+        let active_model_lists: Vec<(String, String, Vec<String>)> = self
+            .keys
+            .iter()
+            .filter(|key| key.status == "active")
+            .filter_map(|key| {
+                let provider = self
+                    .providers
+                    .iter()
+                    .find(|provider| provider.id == key.provider_id)?;
+                let models =
+                    effective_allowed_models(&provider.allowed_models, &key.allowed_models);
+                (!models.is_empty()).then(|| (key.id.clone(), key.name.clone(), models))
+            })
+            .collect();
+        let selected_guide_model = self
+            .guide_model
+            .as_ref()
+            .filter(|model| {
+                active_model_lists
+                    .iter()
+                    .any(|(_, _, models)| models.contains(model))
+            })
+            .cloned()
+            .or_else(|| {
+                active_model_lists
+                    .first()
+                    .and_then(|(_, _, models)| models.first().cloned())
+            });
+        let model_json = selected_guide_model
+            .as_deref()
+            .and_then(|model| serde_json::to_string(model).ok())
+            .unwrap_or_else(|| "\"<MODEL_ID>\"".to_string());
         let curl_example = tr_string(
             format!(
-                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-flash\",\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
+                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":{model_json},\"messages\":[{{\"role\":\"user\",\"content\":\"你好\"}}]}}'"
             ),
             format!(
-                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"deepseek-flash\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}'"
+                "curl {proxy_base}/chat/completions \\\n  -H \"Authorization: Bearer vk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":{model_json},\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}'"
             ),
         );
         let header = page_header(
@@ -3033,6 +3132,98 @@ impl AppRoot {
             )
             .to_string()
         };
+
+        let copy_model = selected_guide_model.clone();
+        let model_rows: Vec<gpui_kit::AnyElement> = active_model_lists
+            .iter()
+            .map(|(key_id, key_name, models)| {
+                let buttons: Vec<_> = models
+                    .iter()
+                    .map(|model| {
+                        let is_selected = selected_guide_model.as_deref() == Some(model.as_str());
+                        let model_id = model.clone();
+                        let button = Button::new(format!("guide-model-{key_id}-{model}"))
+                            .small()
+                            .label(model.clone());
+                        let button = if is_selected {
+                            button.primary()
+                        } else {
+                            button.outline()
+                        };
+                        button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.guide_model = Some(model_id.clone());
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Label::new(format!("{key_name}："))
+                            .text_size(px(11.))
+                            .text_color(p.muted_fg),
+                    )
+                    .children(buttons)
+                    .into_any_element()
+            })
+            .collect();
+        let models_section = v_flex()
+            .gap_2()
+            .w_full()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Label::new(tr("下游可用的模型", "Models available to clients"))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .when_some(copy_model, |element, model| {
+                        element.child(
+                            Button::new("copy-model-name")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Copy)
+                                .label(tr("复制模型名", "Copy model name"))
+                                .on_click(cx.listener(move |_this, _, window, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        model.clone(),
+                                    ));
+                                    toast(
+                                        window,
+                                        NotificationType::Success,
+                                        tr("模型名已复制到剪贴板", "Model name copied to clipboard"),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
+            )
+            .when(model_rows.is_empty(), |element| {
+                element.child(
+                    Label::new(tr(
+                        "没有运行中的密钥配置了可用模型；请先在「上游服务」填写允许模型，并在「密钥」中勾选该 key 可用的模型。",
+                        "No active key has allowed models yet. Add allowed models under Upstreams, then select the models this key may use under Keys.",
+                    ))
+                    .text_size(px(11.))
+                    .text_color(p.warning),
+                )
+            })
+            .when(!model_rows.is_empty(), |element| {
+                element.child(v_flex().gap_2().w_full().children(model_rows))
+            })
+            .child(
+                Label::new(tr(
+                    "下游客户端切换模型：只需把请求的 model 改成上面任一模型名；可用范围由上游允许列表与该密钥允许列表的交集决定。",
+                    "To switch models, set the request's model to any name shown above. Availability is the intersection of the upstream allowlist and the key's allowlist.",
+                ))
+                .text_size(px(11.))
+                .text_color(p.muted_fg),
+            );
 
         let connect_card = v_flex()
             .gap_4()
@@ -3118,6 +3309,7 @@ impl AppRoot {
                 .text_size(px(12.))
                 .text_color(p.muted_fg),
             )
+            .child(models_section)
             .child(div().h(px(1.)).w_full().bg(p.border))
             .child(
                 h_flex()
@@ -3546,6 +3738,7 @@ mod tests {
             provider_id: provider.to_string(),
             provider_name: provider.to_string(),
             status: status.to_string(),
+            allowed_models: vec!["mock-model".to_string()],
             temporary: false,
             created_at,
             expires_at,

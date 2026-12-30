@@ -32,7 +32,7 @@
 ## 当前范围（v0.1.0 有意不做 / 未做）
 
 - 仅 OpenAI 兼容的 Chat Completions（流式与非流式）和 `/models`；OpenAI Responses API、Anthropic Messages、Gemini 原生协议、Embeddings / 图片 / 音频不在这一版。
-- 一个虚拟 key 绑定一个上游；暂不支持多上游 fallback / 模型别名路由。
+- 一个虚拟 key 绑定一个上游；上游与 key 各有允许模型白名单，请求的 `model` 必须同时命中两者，空列表默认拒绝。暂不支持多上游 fallback / 模型别名路由。
 - 不计算费用；不提供按模型拆分的历史报表。
 - 暂未内置 HTTPS / TLS 与设备绑定 / mTLS；LAN 模式是明文 HTTP，只适合可信的专用网络，跨公网请用 HTTPS 隧道或反向代理。
 - 已创建的密钥不能在界面更换绑定的上游服务；吊销不可撤销，已吊销的密钥不能编辑或轮换。

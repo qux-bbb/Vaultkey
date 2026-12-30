@@ -11,16 +11,18 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（14 项）覆盖：
+当前测试（16 项）覆盖：
 
-- `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除。
-- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计。
+- `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除、模型允许列表规范化 / 去重与 key 子集校验。
+- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计；以及 `/v1/models` 按 key 过滤、上游与 key 模型白名单交集、未允许模型本地 403（不请求上游、不记用量）、缺失模型 400、空 key 列表拒绝调用。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
 - `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口偏好的保存与读取、旧版配置缺少端口字段时的兼容、损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
 - `key_status_filter_hides_only_revoked_by_default`：默认只隐藏已吊销状态，未知状态保持可见；全选时包含已吊销。
 - `key_sorting_uses_column_direction_and_newest_first_ties`：名称升序 / 降序、用量降序、状态顺序、到期时间升序（永不过期排最后）。
+- `effective_models_intersect_and_empty_denies`：上游与 key 模型列表取交集，任一侧为空则不返回模型。
+- `allowed_model_text_accepts_lines_commas_and_deduplicates`：允许模型输入支持换行 / 逗号 / 分号 / 空格并去重。
 - `deepseek_uses_current_model_lineup`：DeepSeek 默认模型为 `deepseek-flash`，快捷模型列表为 `deepseek-flash`、`deepseek-v4-pro`。
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
 - `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
@@ -64,9 +66,9 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|---|
 | ![表头状态筛选](screenshots/key-filter-default.png) | ![状态筛选面板](screenshots/key-filter-popover.png) |
 
-| DeepSeek 模型快捷选择（默认 `deepseek-flash`） |
-|---|
-| ![DeepSeek 模型](screenshots/deepseek-models.png) |
+| DeepSeek 模型与上游允许模型 | 新建密钥：勾选该 key 允许的模型 |
+|---|---|
+| ![DeepSeek 模型与上游允许模型](screenshots/deepseek-models.png) | ![新建密钥允许模型](screenshots/new-key-dialog.png) |
 
 | 浅色主题 |
 |---|
@@ -88,7 +90,7 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|
 | ![配置端口](screenshots/port-settings.png) |
 
-| 编辑密钥（名称、有效期、上限） | 轮换密钥确认 |
+| 编辑密钥（名称、允许模型、有效期、上限） | 轮换密钥确认 |
 |---|---|
 | ![编辑密钥](screenshots/key-edit.png) | ![轮换确认](screenshots/key-rotate-confirm.png) |
 

@@ -17,14 +17,14 @@ use crate::util::{
     local_day, normalize_base_url, now_secs, random_bytes, random_hex, sha256, validate_base_url,
 };
 
-pub const SCHEMA_VERSION: &str = "1";
+pub const SCHEMA_VERSION: &str = "2";
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1');
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '2');
 
 CREATE TABLE IF NOT EXISTS provider (
     id                   TEXT PRIMARY KEY,
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS provider (
     api_key_cipher       BLOB NOT NULL,
     key_hint             TEXT NOT NULL DEFAULT '',
     default_model        TEXT,
+    allowed_models       TEXT NOT NULL DEFAULT '[]',
     extra_headers        TEXT NOT NULL DEFAULT '{}',
     enabled              INTEGER NOT NULL DEFAULT 1,
     inject_stream_usage  INTEGER NOT NULL DEFAULT 1,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS virtual_key (
     activated_at                INTEGER,
     activation_window_seconds   INTEGER,
     revoked_at                  INTEGER,
+    allowed_models              TEXT NOT NULL DEFAULT '[]',
     last_used_at                INTEGER,
     max_tokens_total            INTEGER,
     max_requests_per_min        INTEGER,
@@ -163,6 +165,7 @@ pub struct AuthKeyRow {
     pub id: String,
     pub key_hash: Vec<u8>,
     pub provider_id: String,
+    pub allowed_models: Vec<String>,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub activated_at: Option<i64>,
@@ -193,6 +196,7 @@ impl Store {
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
         )?;
         conn.execute_batch(SCHEMA)?;
+        migrate_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -211,8 +215,8 @@ impl Store {
     pub fn list_providers(&self) -> Result<Vec<ProviderView>, StoreError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, name, kind, base_url, default_model, extra_headers, enabled, key_hint,
-                    inject_stream_usage, created_at, updated_at
+            "SELECT id, name, kind, base_url, default_model, allowed_models, extra_headers, enabled,
+                    key_hint, inject_stream_usage, created_at, updated_at
              FROM provider ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], map_provider_row)?;
@@ -226,8 +230,8 @@ impl Store {
     pub fn get_provider_view(&self, id: &str) -> Result<ProviderView, StoreError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, name, kind, base_url, default_model, extra_headers, enabled, key_hint,
-                    inject_stream_usage, created_at, updated_at
+            "SELECT id, name, kind, base_url, default_model, allowed_models, extra_headers, enabled,
+                    key_hint, inject_stream_usage, created_at, updated_at
              FROM provider WHERE id = ?1",
             params![id],
             map_provider_row,
@@ -244,8 +248,8 @@ impl Store {
         let conn = self.lock();
         let (view, cipher) = conn
             .query_row(
-                "SELECT id, name, kind, base_url, default_model, extra_headers, enabled, key_hint,
-                        inject_stream_usage, created_at, updated_at, api_key_cipher
+                "SELECT id, name, kind, base_url, default_model, allowed_models, extra_headers,
+                        enabled, key_hint, inject_stream_usage, created_at, updated_at, api_key_cipher
                  FROM provider WHERE id = ?1",
                 params![id],
                 |row| {
@@ -294,6 +298,8 @@ impl Store {
         let base_url = clean_base_url(&req.base_url)?;
         let api_key = validate_secret(&req.api_key, "API key")?;
         let default_model = clean_optional(req.default_model.as_deref());
+        let allowed_models = clean_model_list(req.allowed_models)?;
+        let allowed_json = serde_json::to_string(&allowed_models).unwrap_or_else(|_| "[]".into());
         let extra_headers = validate_headers(&req.extra_headers)?;
         let extra_json = serde_json::to_string(&extra_headers).unwrap_or_else(|_| "{}".into());
         let id = format!("prv_{}", random_hex(6).map_err(StoreError::Internal)?);
@@ -306,9 +312,9 @@ impl Store {
             let conn = self.lock();
             conn.execute(
                 "INSERT INTO provider (id, name, kind, base_url, api_key_cipher, key_hint,
-                                       default_model, extra_headers, enabled, inject_stream_usage,
-                                       created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                                       default_model, allowed_models, extra_headers, enabled,
+                                       inject_stream_usage, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                 params![
                     id,
                     name,
@@ -317,6 +323,7 @@ impl Store {
                     cipher,
                     hint,
                     default_model,
+                    allowed_json,
                     extra_json,
                     enabled as i64,
                     inject as i64,
@@ -346,6 +353,9 @@ impl Store {
         if let Some(default_model) = req.default_model {
             current.view.default_model = clean_optional(Some(&default_model));
         }
+        if let Some(allowed_models) = req.allowed_models {
+            current.view.allowed_models = clean_model_list(allowed_models)?;
+        }
         if let Some(headers) = req.extra_headers {
             current.view.extra_headers = validate_headers(&headers)?;
         }
@@ -367,14 +377,16 @@ impl Store {
         }
         let extra_json =
             serde_json::to_string(&current.view.extra_headers).unwrap_or_else(|_| "{}".into());
+        let allowed_json =
+            serde_json::to_string(&current.view.allowed_models).unwrap_or_else(|_| "[]".into());
         let now = now_secs();
         {
             let conn = self.lock();
             let changed = if let Some(cipher) = cipher {
                 conn.execute(
                     "UPDATE provider SET name=?2, kind=?3, base_url=?4, api_key_cipher=?5,
-                            key_hint=?6, default_model=?7, extra_headers=?8, enabled=?9,
-                            inject_stream_usage=?10, updated_at=?11
+                            key_hint=?6, default_model=?7, allowed_models=?8,
+                            extra_headers=?9, enabled=?10, inject_stream_usage=?11, updated_at=?12
                      WHERE id=?1",
                     params![
                         id,
@@ -384,6 +396,7 @@ impl Store {
                         cipher,
                         current.view.key_hint,
                         current.view.default_model,
+                        allowed_json,
                         extra_json,
                         current.view.enabled as i64,
                         current.view.inject_stream_usage as i64,
@@ -393,7 +406,8 @@ impl Store {
             } else {
                 conn.execute(
                     "UPDATE provider SET name=?2, kind=?3, base_url=?4, default_model=?5,
-                            extra_headers=?6, enabled=?7, inject_stream_usage=?8, updated_at=?9
+                            allowed_models=?6, extra_headers=?7, enabled=?8,
+                            inject_stream_usage=?9, updated_at=?10
                      WHERE id=?1",
                     params![
                         id,
@@ -401,6 +415,7 @@ impl Store {
                         current.view.kind,
                         current.view.base_url,
                         current.view.default_model,
+                        allowed_json,
                         extra_json,
                         current.view.enabled as i64,
                         current.view.inject_stream_usage as i64,
@@ -448,6 +463,7 @@ impl Store {
         let now = now_secs();
         let mut stmt = conn.prepare(
             "SELECT k.id, k.name, k.key_prefix, k.provider_id, p.name AS provider_name,
+                    k.allowed_models,
                     k.temporary, k.created_at, k.expires_at, k.activated_at,
                     k.activation_window_seconds, k.revoked_at, k.last_used_at,
                     k.max_tokens_total, k.max_requests_per_min, k.request_count,
@@ -469,6 +485,7 @@ impl Store {
         let now = now_secs();
         conn.query_row(
             "SELECT k.id, k.name, k.key_prefix, k.provider_id, p.name AS provider_name,
+                    k.allowed_models,
                     k.temporary, k.created_at, k.expires_at, k.activated_at,
                     k.activation_window_seconds, k.revoked_at, k.last_used_at,
                     k.max_tokens_total, k.max_requests_per_min, k.request_count,
@@ -490,7 +507,7 @@ impl Store {
             .query_row(
                 "SELECT id, key_hash, provider_id, created_at, expires_at, activated_at,
                     activation_window_seconds, revoked_at, max_tokens_total,
-                    max_requests_per_min, total_tokens
+                    max_requests_per_min, total_tokens, allowed_models
              FROM virtual_key WHERE id = ?1",
                 params![id],
                 |row| {
@@ -498,6 +515,7 @@ impl Store {
                         id: row.get(0)?,
                         key_hash: row.get(1)?,
                         provider_id: row.get(2)?,
+                        allowed_models: parse_allowed_models(row.get(11)?),
                         created_at: row.get(3)?,
                         expires_at: row.get(4)?,
                         activated_at: row.get(5)?,
@@ -549,6 +567,9 @@ impl Store {
         }
 
         let provider = self.get_provider_view(&req.provider_id)?;
+        let allowed_models = clean_model_list(req.allowed_models)?;
+        validate_key_model_list(&allowed_models, &provider)?;
+        let allowed_json = serde_json::to_string(&allowed_models).unwrap_or_else(|_| "[]".into());
         let id = random_hex(7).map_err(StoreError::Internal)?;
         let secret = generate_secret()?;
         let token = format!("vk_{id}_{secret}");
@@ -560,9 +581,10 @@ impl Store {
             let conn = self.lock();
             conn.execute(
                 "INSERT INTO virtual_key (id, name, key_prefix, key_hash, key_cipher, provider_id,
-                                          temporary, created_at, expires_at, activation_window_seconds,
-                                          max_tokens_total, max_requests_per_min)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                          allowed_models, temporary, created_at, expires_at,
+                                          activation_window_seconds, max_tokens_total,
+                                          max_requests_per_min)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     id,
                     name,
@@ -570,6 +592,7 @@ impl Store {
                     hash.as_slice(),
                     cipher,
                     provider.id,
+                    allowed_json,
                     req.temporary as i64,
                     now,
                     expires_at,
@@ -604,27 +627,27 @@ impl Store {
         {
             return Err(StoreError::Validation("到期时间必须晚于当前时间".into()));
         }
+        let existing = self.get_key_view(id)?;
+        if existing.revoked_at.is_some() {
+            return Err(StoreError::Conflict("已吊销的密钥不能编辑".into()));
+        }
+        let allowed_models = match req.allowed_models {
+            Some(models) => {
+                let models = clean_model_list(models)?;
+                let provider = self.get_provider_view(&existing.provider_id)?;
+                validate_key_model_list(&models, &provider)?;
+                models
+            }
+            None => existing.allowed_models.clone(),
+        };
+        let allowed_json = serde_json::to_string(&allowed_models).unwrap_or_else(|_| "[]".into());
         {
             let conn = self.lock();
-            let revoked_at: Option<Option<i64>> = conn
-                .query_row(
-                    "SELECT revoked_at FROM virtual_key WHERE id=?1",
-                    params![id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match revoked_at {
-                None => return Err(StoreError::NotFound("虚拟密钥".into())),
-                Some(Some(_)) => {
-                    return Err(StoreError::Conflict("已吊销的密钥不能编辑".into()));
-                }
-                Some(None) => {}
-            }
             let temporary = req.expires_at.is_some();
             conn.execute(
                 "UPDATE virtual_key
                  SET name=?2, temporary=?3, expires_at=?4, activation_window_seconds=NULL,
-                     max_tokens_total=?5, max_requests_per_min=?6
+                     allowed_models=?7, max_tokens_total=?5, max_requests_per_min=?6
                  WHERE id=?1",
                 params![
                     id,
@@ -632,7 +655,8 @@ impl Store {
                     temporary as i64,
                     req.expires_at,
                     req.max_tokens_total,
-                    req.max_requests_per_min
+                    req.max_requests_per_min,
+                    allowed_json
                 ],
             )?;
             audit_conn(&conn, id, "update", "gui", now)?;
@@ -986,6 +1010,56 @@ impl Store {
     }
 }
 
+/// Additive migrations for databases created by an older schema. Model
+/// allowlists deliberately default to empty for existing rows: an empty list
+/// denies every model until the user configures one.
+fn migrate_schema(conn: &Connection) -> Result<(), StoreError> {
+    add_column_if_missing(
+        conn,
+        "provider",
+        "allowed_models",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    add_column_if_missing(
+        conn,
+        "virtual_key",
+        "allowed_models",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![SCHEMA_VERSION],
+    )?;
+    Ok(())
+}
+
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), StoreError> {
+    let exists = {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name? == column {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !exists {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Row mapping and helpers
 // ---------------------------------------------------------------------------
@@ -1010,6 +1084,7 @@ fn map_provider_row(row: &Row<'_>) -> rusqlite::Result<ProviderView> {
         kind: row.get("kind")?,
         base_url: row.get("base_url")?,
         default_model: row.get("default_model")?,
+        allowed_models: parse_allowed_models(row.get("allowed_models")?),
         extra_headers,
         enabled: row.get::<_, i64>("enabled")? != 0,
         key_hint: row.get("key_hint")?,
@@ -1044,6 +1119,7 @@ fn map_key_row(row: &Row<'_>, now: i64) -> rusqlite::Result<KeyView> {
         key_prefix: row.get("key_prefix")?,
         provider_id: row.get("provider_id")?,
         provider_name: row.get("provider_name")?,
+        allowed_models: parse_allowed_models(row.get("allowed_models")?),
         status: status.to_string(),
         temporary: row.get::<_, i64>("temporary")? != 0,
         created_at,
@@ -1065,6 +1141,13 @@ fn map_key_row(row: &Row<'_>, now: i64) -> rusqlite::Result<KeyView> {
             missing_usage_requests: row.get("missing_usage_requests")?,
         },
     })
+}
+
+fn parse_allowed_models(raw: String) -> Vec<String> {
+    let mut models: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    models.sort();
+    models.dedup();
+    models
 }
 
 /// Derived lifecycle state shared by the list API and the proxy authenticator.
@@ -1151,6 +1234,46 @@ fn clean_optional(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
+}
+
+/// Normalize a model allowlist: trim entries, drop blanks, reject line breaks
+/// and deduplicate/sort for deterministic storage and comparisons.
+fn clean_model_list(models: Vec<String>) -> Result<Vec<String>, StoreError> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in models {
+        let model = raw.trim();
+        if model.is_empty() {
+            continue;
+        }
+        if model.chars().count() > 200 || model.contains(['\r', '\n', '\0']) {
+            return Err(StoreError::Validation(
+                "模型 ID 最多 200 个字符且不能包含换行".into(),
+            ));
+        }
+        if !out.iter().any(|existing| existing == model) {
+            out.push(model.to_string());
+        }
+    }
+    if out.len() > 500 {
+        return Err(StoreError::Validation("允许模型最多 500 个".into()));
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn validate_key_model_list(models: &[String], provider: &ProviderView) -> Result<(), StoreError> {
+    if let Some(model) = models.iter().find(|model| {
+        !provider
+            .allowed_models
+            .iter()
+            .any(|allowed| allowed == *model)
+    }) {
+        return Err(StoreError::Validation(format!(
+            "模型「{model}」不在上游「{}」的允许模型列表中",
+            provider.name
+        )));
+    }
+    Ok(())
 }
 
 fn key_hint(api_key: &str) -> String {

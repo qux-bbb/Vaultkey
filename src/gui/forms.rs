@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use chrono::{Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, h_flex, v_flex};
-use gpui_kit::component::input::{Input, InputContentType, InputState};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputContentType, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::NotificationType;
 use gpui_kit::component::switch::Switch;
@@ -66,6 +67,19 @@ fn hint(p: Palette, text: impl Into<String>) -> impl IntoElement {
         .id(format!("form-hint-{text}"))
         .text_size(px(11.))
         .text_color(p.muted_fg)
+}
+
+fn parse_model_list(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in
+        raw.split(|c: char| c == '\n' || c == '\r' || c == ',' || c == ';' || c.is_whitespace())
+    {
+        let model = item.trim();
+        if !model.is_empty() && !out.iter().any(|existing| existing == model) {
+            out.push(model.to_string());
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +202,7 @@ pub(super) struct KeyForm {
     root: Entity<AppRoot>,
     providers: Vec<ProviderView>,
     selected_provider: Option<String>,
+    selected_models: Vec<String>,
     name: Entity<InputState>,
     max_tokens: Entity<InputState>,
     max_rpm: Entity<InputState>,
@@ -223,10 +238,15 @@ impl KeyForm {
                 .default_value(default_custom)
         });
         let selected_provider = providers.first().map(|p| p.id.clone());
+        let selected_models = providers
+            .first()
+            .map(|p| p.allowed_models.clone())
+            .unwrap_or_default();
         Self {
             root,
             providers,
             selected_provider,
+            selected_models,
             name,
             max_tokens,
             max_rpm,
@@ -253,6 +273,45 @@ impl KeyForm {
             cx.notify();
             return;
         };
+        let Some(provider) = self.providers.iter().find(|p| p.id == provider_id) else {
+            self.error = Some(
+                tr(
+                    "所选上游服务已不存在，请关闭后重试",
+                    "The selected upstream no longer exists; close and try again",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        };
+        if provider.allowed_models.is_empty() {
+            self.error = Some(
+                tr(
+                    "该上游尚未配置允许模型，请先到「上游服务」编辑并填写允许模型",
+                    "This upstream has no allowed models yet; edit it under Upstreams and add allowed models first",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let selected_models: Vec<String> = self
+            .selected_models
+            .iter()
+            .filter(|model| provider.allowed_models.contains(model))
+            .cloned()
+            .collect();
+        if selected_models.is_empty() {
+            self.error = Some(
+                tr(
+                    "请至少勾选一个这个密钥可以使用的模型",
+                    "Select at least one model this key may use",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         if name.is_empty() {
             self.error = Some(tr("请填写密钥名称", "Enter a name for the key").into());
             cx.notify();
@@ -327,6 +386,7 @@ impl KeyForm {
             activation_window_seconds: preset.activation_window(),
             max_tokens_total: max_tokens,
             max_requests_per_min: max_rpm,
+            allowed_models: selected_models,
             temporary: preset.temporary(),
         };
 
@@ -395,6 +455,35 @@ impl Render for KeyForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let selected_provider = self.selected_provider.clone();
+        let selected_provider_models = self
+            .providers
+            .iter()
+            .find(|provider| selected_provider.as_deref() == Some(provider.id.as_str()))
+            .map(|provider| provider.allowed_models.clone())
+            .unwrap_or_default();
+        let model_checkboxes: Vec<_> = selected_provider_models
+            .iter()
+            .map(|model| {
+                let model = model.clone();
+                let model_for_change = model.clone();
+                Checkbox::new(format!("key-model-{model}"))
+                    .small()
+                    .checked(self.selected_models.contains(&model))
+                    .label(model)
+                    .on_change(cx.listener(move |this, checked, _, cx| {
+                        if *checked {
+                            if !this.selected_models.contains(&model_for_change) {
+                                this.selected_models.push(model_for_change.clone());
+                            }
+                        } else {
+                            this.selected_models
+                                .retain(|item| item != &model_for_change);
+                        }
+                        this.error = None;
+                        cx.notify();
+                    }))
+            })
+            .collect();
 
         let provider_buttons = self
             .providers
@@ -402,6 +491,7 @@ impl Render for KeyForm {
             .map(|provider| {
                 let is_selected = selected_provider.as_deref() == Some(provider.id.as_str());
                 let id = provider.id.clone();
+                let allowed_models = provider.allowed_models.clone();
                 let button = Button::new(format!("key-provider-{}", provider.id))
                     .small()
                     .label(provider.name.clone());
@@ -412,6 +502,8 @@ impl Render for KeyForm {
                 };
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     this.selected_provider = Some(id.clone());
+                    this.selected_models = allowed_models.clone();
+                    this.error = None;
                     cx.notify();
                 }))
             })
@@ -451,6 +543,42 @@ impl Render for KeyForm {
                             .text_color(p.muted_fg),
                     )
                     .child(h_flex().gap_2().flex_wrap().children(provider_buttons)),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Label::new(tr("允许使用的模型", "Allowed models"))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .when(selected_provider_models.is_empty(), |element| {
+                        element.child(
+                            Label::new(tr(
+                                "该上游尚未配置允许模型；请先到「上游服务」编辑它并填写允许模型。",
+                                "This upstream has no allowed models yet; edit it under Upstreams and add allowed models first.",
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.warning),
+                        )
+                    })
+                    .when(!selected_provider_models.is_empty(), |element| {
+                        element.child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .flex_wrap()
+                                .children(model_checkboxes),
+                        )
+                    })
+                    .child(hint(
+                        p,
+                        tr(
+                            "下游请求的 model 必须同时在上游允许列表和这里勾选的模型里；全部不选时该密钥不能调用任何模型。",
+                            "The request model must be in both the upstream allowlist and the models checked here; with none checked this key cannot call any model.",
+                        ),
+                    )),
             )
             .child(
                 v_flex()
@@ -536,6 +664,8 @@ pub(super) struct KeyEditForm {
     root: Entity<AppRoot>,
     key_id: String,
     provider_name: String,
+    provider_allowed_models: Vec<String>,
+    selected_models: Vec<String>,
     used_tokens: i64,
     name: Entity<InputState>,
     max_tokens: Entity<InputState>,
@@ -553,7 +683,14 @@ impl KeyEditForm {
         cx: &mut Context<Self>,
         root: Entity<AppRoot>,
         key: KeyView,
+        provider_allowed_models: Vec<String>,
     ) -> Self {
+        let selected_models = key
+            .allowed_models
+            .iter()
+            .filter(|model| provider_allowed_models.contains(model))
+            .cloned()
+            .collect();
         let name_default = key.name.clone();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_default));
         let token_default = key
@@ -589,6 +726,8 @@ impl KeyEditForm {
             root,
             key_id: key.id,
             provider_name: key.provider_name,
+            provider_allowed_models,
+            selected_models,
             used_tokens: key.usage.total_tokens,
             name,
             max_tokens,
@@ -676,6 +815,7 @@ impl KeyEditForm {
             expires_at,
             max_tokens_total: max_tokens,
             max_requests_per_min: max_rpm,
+            allowed_models: Some(self.selected_models.clone()),
         };
         let config = self.root.read(cx).config.clone();
         let id = self.key_id.clone();
@@ -786,6 +926,30 @@ impl Render for KeyEditForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let busy = self.submitting || self.rotating;
+        let model_checkboxes: Vec<_> = self
+            .provider_allowed_models
+            .iter()
+            .map(|model| {
+                let model = model.clone();
+                let model_for_change = model.clone();
+                Checkbox::new(format!("key-edit-model-{model}"))
+                    .small()
+                    .checked(self.selected_models.contains(&model))
+                    .label(model)
+                    .on_change(cx.listener(move |this, checked, _, cx| {
+                        if *checked {
+                            if !this.selected_models.contains(&model_for_change) {
+                                this.selected_models.push(model_for_change.clone());
+                            }
+                        } else {
+                            this.selected_models
+                                .retain(|item| item != &model_for_change);
+                        }
+                        this.error = None;
+                        cx.notify();
+                    }))
+            })
+            .collect();
         v_flex()
             .gap_4()
             .w_full()
@@ -812,6 +976,52 @@ impl Render for KeyEditForm {
                     ),
             )
             .child(labeled(p, tr("名称", "Name"), Input::new(&self.name)))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Label::new(tr("允许使用的模型", "Allowed models"))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    )
+                    .when(self.provider_allowed_models.is_empty(), |element| {
+                        element.child(
+                            Label::new(tr(
+                                "该上游尚未配置允许模型；保存后该密钥不能调用任何模型。请先在上游服务中填写允许模型。",
+                                "This upstream has no allowed models; after saving this key cannot call any model. Add allowed models under Upstreams first.",
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.warning),
+                        )
+                    })
+                    .when(!self.provider_allowed_models.is_empty(), |element| {
+                        element.child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .flex_wrap()
+                                .children(model_checkboxes),
+                        )
+                    })
+                    .when(self.selected_models.is_empty(), |element| {
+                        element.child(
+                            Label::new(tr(
+                                "未选择任何模型：保存后该密钥不能调用模型。",
+                                "No models selected: after saving this key cannot call any model.",
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.warning),
+                        )
+                    })
+                    .child(hint(
+                        p,
+                        tr(
+                            "请求的 model 必须同时在上游允许列表和这里勾选的模型里。",
+                            "The request model must be in both the upstream allowlist and the models checked here.",
+                        ),
+                    )),
+            )
             .child(
                 v_flex()
                     .gap_2()
@@ -1167,6 +1377,7 @@ pub(super) struct ProviderForm {
     base_url: Entity<InputState>,
     api_key: Entity<InputState>,
     default_model: Entity<InputState>,
+    allowed_models: Entity<TextareaState>,
     extra_headers: Entity<InputState>,
     enabled: bool,
     inject_stream_usage: bool,
@@ -1199,6 +1410,10 @@ impl ProviderForm {
         let model_value = existing
             .as_ref()
             .and_then(|p| p.default_model.clone())
+            .unwrap_or_else(|| default_model(&kind).to_string());
+        let allowed_model_value = existing
+            .as_ref()
+            .map(|p| p.allowed_models.join("\n"))
             .unwrap_or_else(|| default_model(&kind).to_string());
         let headers_value = existing
             .as_ref()
@@ -1244,6 +1459,15 @@ impl ProviderForm {
                 ))
                 .default_value(model_value)
         });
+        let allowed_models = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 5)
+                .placeholder(tr(
+                    "每行一个模型 ID，例如 deepseek-flash；留空 = 该上游不允许使用任何模型",
+                    "One model ID per line, e.g. deepseek-flash; empty = no models allowed on this upstream",
+                ))
+                .default_value(allowed_model_value)
+        });
         let extra_headers = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(headers_placeholder(&kind))
@@ -1259,6 +1483,7 @@ impl ProviderForm {
             base_url,
             api_key,
             default_model,
+            allowed_models,
             extra_headers,
             enabled,
             inject_stream_usage,
@@ -1286,6 +1511,13 @@ impl ProviderForm {
                 self.default_model
                     .update(cx, |state, cx| state.set_value(next, window, cx));
             }
+            if self.allowed_models.read(cx).value().trim().is_empty() {
+                let next = default_model(kind);
+                if !next.is_empty() {
+                    self.allowed_models
+                        .update(cx, |state, cx| state.set_value(next, window, cx));
+                }
+            }
             let mut headers = self.extra_headers.read(cx).value().trim().to_string();
             if headers.is_empty() || headers == headers_placeholder(&self.kind) {
                 headers = String::new();
@@ -1306,6 +1538,7 @@ impl ProviderForm {
         let base_url = self.base_url.read(cx).value().trim().to_string();
         let api_key = self.api_key.read(cx).value().trim().to_string();
         let default_model_text = self.default_model.read(cx).value().trim().to_string();
+        let allowed_models_text = self.allowed_models.read(cx).value().trim().to_string();
         let extra_raw = self.extra_headers.read(cx).value().trim().to_string();
         let kind = self.kind.clone();
 
@@ -1324,6 +1557,7 @@ impl ProviderForm {
             cx.notify();
             return;
         }
+        let allowed_models = parse_model_list(&allowed_models_text);
         let extra_headers: BTreeMap<String, String> = if extra_raw.is_empty() {
             BTreeMap::new()
         } else {
@@ -1377,6 +1611,7 @@ impl ProviderForm {
                         Some(api_key)
                     },
                     default_model: Some(default_model_text),
+                    allowed_models: Some(allowed_models.clone()),
                     extra_headers: Some(extra_headers),
                     enabled: Some(self.enabled),
                     inject_stream_usage: Some(self.inject_stream_usage),
@@ -1393,6 +1628,7 @@ impl ProviderForm {
                 } else {
                     Some(default_model_text)
                 },
+                allowed_models,
                 extra_headers,
                 enabled: Some(self.enabled),
                 inject_stream_usage: Some(self.inject_stream_usage),
@@ -1475,10 +1711,13 @@ impl Render for ProviderForm {
                     .items_center()
                     .flex_wrap()
                     .child(
-                        Label::new(tr("DeepSeek 模型", "DeepSeek models"))
-                            .id("deepseek-model-label")
-                            .text_size(px(11.))
-                            .text_color(p.muted_fg),
+                        Label::new(tr(
+                            "DeepSeek 模型（设为默认并加入允许列表）",
+                            "DeepSeek models (set default and add to allowlist)",
+                        ))
+                        .id("deepseek-model-label")
+                        .text_size(px(11.))
+                        .text_color(p.muted_fg),
                     )
                     .children(DEEPSEEK_MODELS.iter().map(|model| {
                         let model: &'static str = model;
@@ -1493,6 +1732,14 @@ impl Render for ProviderForm {
                         button.on_click(cx.listener(move |this, _, window, cx| {
                             this.default_model
                                 .update(cx, |state, cx| state.set_value(model, window, cx));
+                            let current = this.allowed_models.read(cx).value().to_string();
+                            let mut models = parse_model_list(&current);
+                            if !models.iter().any(|existing| existing == model) {
+                                models.push(model.to_string());
+                                this.allowed_models.update(cx, |state, cx| {
+                                    state.set_value(models.join("\n"), window, cx)
+                                });
+                            }
                             this.error = None;
                             cx.notify();
                         }))
@@ -1537,14 +1784,29 @@ impl Render for ProviderForm {
             .child(labeled(
                 p,
                 tr(
-                    "默认模型（可选，/models 不可用时的连接测试用）",
-                    "Default model (optional; used for tests when /models is unavailable)",
+                    "默认模型（仅连接测试 / 预填；不限制下游）",
+                    "Default model (for connection tests / suggestion only; does not restrict clients)",
                 ),
                 Input::new(&self.default_model),
             ))
             .when_some(deepseek_model_picker, |element, picker| {
                 element.child(picker)
             })
+            .child(labeled(
+                p,
+                tr(
+                    "允许模型（每行一个；留空 = 该上游不允许使用任何模型）",
+                    "Allowed models (one per line; empty = this upstream allows no models)",
+                ),
+                Textarea::new(&self.allowed_models).w_full(),
+            ))
+            .child(hint(
+                p,
+                tr(
+                    "下游请求的 model 必须同时出现在这里和对应虚拟密钥的允许模型中。",
+                    "A request's model must appear both here and in the virtual key's allowed models.",
+                ),
+            ))
             .child(labeled(
                 p,
                 tr("附加请求头", "Extra headers"),
@@ -1613,7 +1875,7 @@ impl Render for ProviderForm {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEEPSEEK_MODELS, default_model, parse_custom_expiry};
+    use super::{DEEPSEEK_MODELS, default_model, parse_custom_expiry, parse_model_list};
 
     #[test]
     fn custom_expiry_accepts_documented_formats_and_rejects_garbage() {
@@ -1634,5 +1896,12 @@ mod tests {
     fn deepseek_uses_current_model_lineup() {
         assert_eq!(default_model("deepseek"), "deepseek-flash");
         assert_eq!(DEEPSEEK_MODELS, ["deepseek-flash", "deepseek-v4-pro"],);
+    }
+
+    #[test]
+    fn allowed_model_text_accepts_lines_commas_and_deduplicates() {
+        let parsed = parse_model_list("deepseek-flash,\n deepseek-v4-pro\r\n;deepseek-flash\n\n");
+        assert_eq!(parsed, ["deepseek-flash", "deepseek-v4-pro"]);
+        assert!(parse_model_list(" , \n ; ").is_empty());
     }
 }

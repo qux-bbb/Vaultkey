@@ -10,13 +10,13 @@
 |---|---|---|
 | GET | `/health` | 无令牌健康检查（GUI 用来探测后台） |
 | GET | `/admin/overview` | 计数、端口、保护模式、启动时间 |
-| GET / POST | `/admin/providers` | 列表 / 创建（`api_key` 只在写入时提交，不返回） |
-| PATCH / DELETE | `/admin/providers/{id}` | 更新 / 删除（仍被虚拟 key 引用时 409） |
+| GET / POST | `/admin/providers` | 列表 / 创建（`api_key` 只在写入时提交，不返回）；`allowed_models` 为允许模型数组，空数组表示禁止转发 |
+| PATCH / DELETE | `/admin/providers/{id}` | 更新 / 删除（仍被虚拟 key 引用时 409）；PATCH 可用 `allowed_models` 数组替换允许模型 |
 | POST | `/admin/providers/{id}/test` | 测试连接，返回 `TestResult` |
 | POST | `/admin/providers/{id}/reveal` | 解密返回上游真实 API key，并写入 `provider_access_log` |
-| GET / POST | `/admin/keys` | 列表（不含明文）/ 创建（响应含 `secret`） |
+| GET / POST | `/admin/keys` | 列表（不含明文）/ 创建（响应含 `secret`）；`allowed_models` 必须是所属上游允许模型的子集，空数组表示禁止调用 |
 | GET | `/admin/keys/{id}` | 详情（不含明文） |
-| PATCH | `/admin/keys/{id}` | 编辑名称、有效期、Token 上限、每分钟上限（全量字段；已吊销拒绝；保存有效期会清除创建时的首次使用期限） |
+| PATCH | `/admin/keys/{id}` | 编辑名称、有效期、Token 上限、每分钟上限、`allowed_models`（全量字段；已吊销拒绝；保存有效期会清除创建时的首次使用期限） |
 | POST | `/admin/keys/{id}/reveal` | 解密返回完整 key，写 `reveal` 审计（界面的复制与查看都走它） |
 | POST | `/admin/keys/{id}/rotate` | 轮换密钥并立即作废旧 key |
 | POST | `/admin/keys/{id}/revoke` | 吊销 |
@@ -29,8 +29,8 @@
 
 代理端口默认 `http://127.0.0.1:8787`：
 
-- `POST /v1/chat/completions`（也接受 `/chat/completions`）
-- `GET /v1/models`（也接受 `/models`）
+- `POST /v1/chat/completions`（也接受 `/chat/completions`）：`model` 必填，必须属于「上游允许模型 ∩ 当前 key 允许模型」；缺失返回 `400 invalid_request`，不允许返回 `403 model_not_allowed`，允许时模型名原样转发上游。
+- `GET /v1/models`（也接受 `/models`）：返回当前虚拟 key 的有效允许模型（OpenAI `list` 格式），不是上游原始 `/models` 的透传；无可用模型时返回空 `data`。
 - `GET /health`
 
 认证头为 `Authorization: Bearer vk_…`。

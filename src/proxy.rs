@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::config::AppConfig;
-use crate::models::{ErrorEnvelope, ProviderSecret, TokenUsage, UsageRecordInput};
+use crate::models::{
+    ErrorEnvelope, ProviderSecret, TokenUsage, UsageRecordInput, effective_allowed_models,
+};
 use crate::service::{auth_builder, with_extra_headers};
 use crate::state::AppState;
 use crate::store::{StoreError, hash_token, key_status, parse_virtual_token};
@@ -114,6 +116,7 @@ fn rate_limited(retry_after: u64) -> Response {
 struct Authed {
     key_id: String,
     provider: ProviderSecret,
+    allowed_models: Vec<String>,
 }
 
 /// Validate the bearer virtual key and return the upstream binding.
@@ -226,6 +229,10 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Authed, Respons
 
     Ok(Authed {
         key_id: row.id,
+        allowed_models: effective_allowed_models(
+            &provider.view.allowed_models,
+            &row.allowed_models,
+        ),
         provider,
     })
 }
@@ -242,51 +249,19 @@ async fn models(
         Ok(auth) => auth,
         Err(response) => return response,
     };
-    let url = format!(
-        "{}/models",
-        auth.provider.view.base_url.trim_end_matches('/')
-    );
-    let request = with_extra_headers(
-        auth_builder(state.http.get(url), &auth.provider.api_key)
-            .header(ACCEPT, "application/json"),
-        &auth.provider.view.extra_headers,
-    );
-    match tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, request.send()).await {
-        Ok(Ok(response)) => {
-            let status =
-                StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let content_type = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("application/json")
-                .to_string();
-            match response.bytes().await {
-                Ok(bytes) => Response::builder()
-                    .status(status)
-                    .header(CONTENT_TYPE, content_type)
-                    .body(Body::from(bytes))
-                    .unwrap_or_else(|_| {
-                        proxy_error(StatusCode::BAD_GATEWAY, "bad_response", "上游响应无效")
-                    }),
-                Err(e) => proxy_error(
-                    StatusCode::BAD_GATEWAY,
-                    "upstream_error",
-                    format!("读取上游响应失败：{e}"),
-                ),
-            }
-        }
-        Ok(Err(e)) => proxy_error(
-            StatusCode::BAD_GATEWAY,
-            "upstream_unreachable",
-            format!("无法连接上游服务：{}", short_error(&e)),
-        ),
-        Err(_) => proxy_error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "upstream_timeout",
-            "等待上游响应超时",
-        ),
-    }
+    let data: Vec<Value> = auth
+        .allowed_models
+        .iter()
+        .map(|model| {
+            json!({
+                "id": model,
+                "object": "model",
+                "created": 0,
+                "owned_by": "vaultkey",
+            })
+        })
+        .collect();
+    Json(json!({"object": "list", "data": data})).into_response()
 }
 
 /// Main Chat Completions handler: non-stream and SSE passthrough.
@@ -303,7 +278,7 @@ async fn chat_completions(
         Ok(auth) => auth,
         Err(response) => return response,
     };
-    let (key_id, provider) = (auth.key_id, auth.provider);
+    let (key_id, provider, allowed_models) = (auth.key_id, auth.provider, auth.allowed_models);
 
     let mut json_body: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -322,11 +297,32 @@ async fn chat_completions(
             "请求体必须是 JSON 对象",
         );
     }
-    let model = json_body
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let model = json_body.get("model").and_then(Value::as_str).unwrap_or("");
+    if model.trim().is_empty() {
+        return proxy_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "请求体必须包含非空的 model",
+        );
+    }
+    if allowed_models.is_empty() {
+        return proxy_error(
+            StatusCode::FORBIDDEN,
+            "model_not_allowed",
+            "该虚拟密钥当前没有可用模型；请先在上游和该密钥的允许模型中配置",
+        );
+    }
+    if !allowed_models.iter().any(|allowed| allowed == model) {
+        return proxy_error(
+            StatusCode::FORBIDDEN,
+            "model_not_allowed",
+            format!(
+                "模型「{model}」不在当前密钥的允许列表中；可用模型：{}",
+                allowed_models.join("、")
+            ),
+        );
+    }
+    let model = model.to_string();
     let wants_stream = json_body
         .get("stream")
         .and_then(Value::as_bool)

@@ -30,6 +30,9 @@ pub struct ProviderView {
     pub kind: String,
     pub base_url: String,
     pub default_model: Option<String>,
+    /// Model IDs this upstream is allowed to forward. Empty denies all models.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
     pub extra_headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub key_hint: String,
@@ -53,6 +56,9 @@ pub struct CreateProviderRequest {
     pub api_key: String,
     #[serde(default)]
     pub default_model: Option<String>,
+    /// Model IDs clients may use through this upstream. Empty denies all.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
     #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -69,6 +75,8 @@ pub struct UpdateProviderRequest {
     pub api_key: Option<String>,
     /// `Some("")` clears the default model.
     pub default_model: Option<String>,
+    #[serde(default)]
+    pub allowed_models: Option<Vec<String>>,
     pub extra_headers: Option<BTreeMap<String, String>>,
     pub enabled: Option<bool>,
     pub inject_stream_usage: Option<bool>,
@@ -115,6 +123,10 @@ pub struct KeyView {
     pub provider_name: String,
     /// active | exhausted | expired | revoked
     pub status: String,
+    /// Model IDs this key may use. Empty denies all models; must be a subset
+    /// of its upstream's allowed list when saved.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
     pub temporary: bool,
     pub created_at: i64,
     pub expires_at: Option<i64>,
@@ -138,6 +150,8 @@ pub struct CreateKeyRequest {
     #[serde(default)]
     pub max_requests_per_min: Option<i64>,
     #[serde(default)]
+    pub allowed_models: Vec<String>,
+    #[serde(default)]
     pub temporary: bool,
 }
 
@@ -151,6 +165,22 @@ pub struct UpdateKeyRequest {
     pub max_tokens_total: Option<i64>,
     #[serde(default)]
     pub max_requests_per_min: Option<i64>,
+    #[serde(default)]
+    pub allowed_models: Option<Vec<String>>,
+}
+
+/// Effective model allowlist for a virtual key: the intersection of its
+/// upstream's allowed models and the key's own allowed models. An empty list
+/// on either side denies every model.
+pub fn effective_allowed_models(provider_models: &[String], key_models: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = key_models
+        .iter()
+        .filter(|model| provider_models.contains(model))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -319,10 +349,24 @@ pub struct UsageRecordInput {
 
 #[cfg(test)]
 mod tests {
-    use super::PROVIDER_KINDS;
+    use super::{PROVIDER_KINDS, effective_allowed_models};
 
     #[test]
     fn provider_kind_order_matches_the_ui() {
         assert_eq!(PROVIDER_KINDS, ["deepseek", "opencode_go", "openai_compat"]);
+    }
+
+    #[test]
+    fn effective_models_intersect_and_empty_denies() {
+        let provider = vec!["deepseek-flash".to_string(), "deepseek-v4-pro".to_string()];
+        assert_eq!(
+            effective_allowed_models(
+                &provider,
+                &["deepseek-v4-pro".to_string(), "not-allowed".to_string()]
+            ),
+            ["deepseek-v4-pro"]
+        );
+        assert!(effective_allowed_models(&provider, &[]).is_empty());
+        assert!(effective_allowed_models(&[], &provider).is_empty());
     }
 }

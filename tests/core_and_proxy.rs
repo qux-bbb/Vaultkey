@@ -70,6 +70,11 @@ fn crypto_store_and_key_lifecycle() {
                 base_url: " https://api.deepseek.com/v1/ ".into(),
                 api_key: upstream_key.into(),
                 default_model: Some("deepseek-flash".into()),
+                allowed_models: vec![
+                    "deepseek-v4-pro".into(),
+                    "deepseek-flash".into(),
+                    "deepseek-flash".into(),
+                ],
                 extra_headers: BTreeMap::new(),
                 enabled: None,
                 inject_stream_usage: None,
@@ -79,6 +84,10 @@ fn crypto_store_and_key_lifecycle() {
     assert_eq!(provider.name, "DeepSeek 主账号");
     assert_eq!(provider.base_url, "https://api.deepseek.com/v1");
     assert_eq!(provider.key_hint, "••••9876");
+    assert_eq!(
+        provider.allowed_models,
+        ["deepseek-flash", "deepseek-v4-pro"]
+    );
     assert!(
         !serde_json::to_string(&provider)
             .unwrap()
@@ -104,6 +113,7 @@ fn crypto_store_and_key_lifecycle() {
                 activation_window_seconds: None,
                 max_tokens_total: Some(30),
                 max_requests_per_min: Some(5),
+                allowed_models: vec!["deepseek-flash".into()],
                 temporary: true,
             },
         )
@@ -114,6 +124,7 @@ fn crypto_store_and_key_lifecycle() {
     assert_eq!(key.status, "active");
     assert!(key.temporary);
     assert_eq!(key.limits.activation_window_seconds, Some(3600));
+    assert_eq!(key.allowed_models, ["deepseek-flash"]);
     let now = now_secs();
     let expires = key.expires_at.unwrap();
     assert!(expires > now + 23 * 3600 && expires <= now + 24 * 3600 + 5);
@@ -187,6 +198,7 @@ fn crypto_store_and_key_lifecycle() {
                     expires_at: None,
                     max_tokens_total: None,
                     max_requests_per_min: None,
+                    allowed_models: None,
                 }
             )
             .is_err()
@@ -203,6 +215,7 @@ fn crypto_store_and_key_lifecycle() {
                 activation_window_seconds: Some(3600),
                 max_tokens_total: None,
                 max_requests_per_min: None,
+                allowed_models: vec!["deepseek-flash".into(), "deepseek-v4-pro".into()],
                 temporary: false,
             },
         )
@@ -225,6 +238,7 @@ fn crypto_store_and_key_lifecycle() {
                 expires_at: Some(now + 7200),
                 max_tokens_total: Some(500),
                 max_requests_per_min: Some(9),
+                allowed_models: None,
             },
         )
         .unwrap();
@@ -247,6 +261,7 @@ fn crypto_store_and_key_lifecycle() {
                 expires_at: None,
                 max_tokens_total: None,
                 max_requests_per_min: Some(3),
+                allowed_models: None,
             },
         )
         .unwrap();
@@ -260,18 +275,21 @@ fn crypto_store_and_key_lifecycle() {
             expires_at: None,
             max_tokens_total: Some(0),
             max_requests_per_min: None,
+            allowed_models: None,
         },
         UpdateKeyRequest {
             name: "bad".into(),
             expires_at: Some(now - 1),
             max_tokens_total: None,
             max_requests_per_min: None,
+            allowed_models: None,
         },
         UpdateKeyRequest {
             name: "   ".into(),
             expires_at: None,
             max_tokens_total: None,
             max_requests_per_min: None,
+            allowed_models: None,
         },
     ] {
         assert!(store.update_key(&key2.id, invalid).is_err());
@@ -309,6 +327,7 @@ fn crypto_store_and_key_lifecycle() {
                 base_url: "https://example.com/v1".into(),
                 api_key: "sk-old-1111".into(),
                 default_model: Some("old-model".into()),
+                allowed_models: vec!["old-model".into(), "new-model".into()],
                 extra_headers: BTreeMap::new(),
                 enabled: Some(true),
                 inject_stream_usage: Some(true),
@@ -325,6 +344,7 @@ fn crypto_store_and_key_lifecycle() {
                 base_url: Some("https://example.com/v1/".into()),
                 api_key: Some("sk-new-9999".into()),
                 default_model: Some(String::new()),
+                allowed_models: Some(vec!["kept-model".into(), "kept-model".into()]),
                 extra_headers: Some(BTreeMap::from([(
                     "x-opencode-session".to_string(),
                     "session-demo".to_string(),
@@ -338,6 +358,7 @@ fn crypto_store_and_key_lifecycle() {
     assert_eq!(updated.kind, "opencode_go");
     assert_eq!(updated.key_hint, "••••9999");
     assert_eq!(updated.default_model, None);
+    assert_eq!(updated.allowed_models, ["kept-model"]);
     assert!(!updated.enabled);
     assert!(!updated.inject_stream_usage);
     assert_eq!(updated.extra_headers["x-opencode-session"], "session-demo");
@@ -644,6 +665,7 @@ async fn proxy_end_to_end_with_mock_upstream() {
             "base_url": format!("http://{mock_addr}/v1"),
             "api_key": "up_secret_1234",
             "default_model": "mock-model",
+            "allowed_models": ["mock-model", "bad-model", "no-usage", "no-usage-stream"],
             "extra_headers": {"x-test-header": "abc"}
         }),
     )
@@ -651,6 +673,10 @@ async fn proxy_end_to_end_with_mock_upstream() {
     assert_eq!(response.status(), 201);
     let provider: ProviderView = response.json().await.unwrap();
     assert_eq!(provider.key_hint, "••••1234");
+    assert_eq!(
+        provider.allowed_models,
+        ["bad-model", "mock-model", "no-usage", "no-usage-stream"]
+    );
     assert!(
         !serde_json::to_string(&provider)
             .unwrap()
@@ -697,7 +723,8 @@ async fn proxy_end_to_end_with_mock_upstream() {
             "provider_id": provider.id,
             "temporary": true,
             "max_tokens_total": 30,
-            "max_requests_per_min": 5
+            "max_requests_per_min": 5,
+            "allowed_models": ["mock-model"]
         }),
     )
     .await;
@@ -709,7 +736,22 @@ async fn proxy_end_to_end_with_mock_upstream() {
     assert_eq!(key_a.status, "active");
     assert!(key_a.temporary);
     assert_eq!(key_a.limits.max_tokens_total, Some(30));
+    assert_eq!(key_a.allowed_models, ["mock-model"]);
     assert_eq!(key_a.limits.activation_window_seconds, Some(3600));
+
+    let invalid_key = admin_post(
+        &client,
+        &admin,
+        &token,
+        "/keys",
+        &json!({
+            "name": "本地模型不在上游允许列表",
+            "provider_id": provider.id,
+            "allowed_models": ["model-not-in-upstream"]
+        }),
+    )
+    .await;
+    assert_eq!(invalid_key.status(), 400);
 
     let revealed: SecretResponse = admin_post_empty(
         &client,
@@ -722,6 +764,20 @@ async fn proxy_end_to_end_with_mock_upstream() {
     .await
     .unwrap();
     assert_eq!(revealed.secret, secret_a);
+
+    // The key only permits mock-model; another upstream-allowed model is
+    // rejected locally without reaching the upstream or creating usage.
+    let chats_before = mock_state.count("chat");
+    let denied = proxy_post(
+        &client,
+        &proxy,
+        &secret_a,
+        &json!({"model": "no-usage", "messages": [{"role": "user", "content": "x"}]}),
+    )
+    .await;
+    assert_eq!(denied.status(), 403);
+    assert_eq!(error_code(denied).await, "model_not_allowed");
+    assert_eq!(mock_state.count("chat"), chats_before);
 
     // --- proxy auth failures ---
     let no_auth = client
@@ -923,6 +979,16 @@ async fn proxy_end_to_end_with_mock_upstream() {
         .await
         .unwrap();
     assert_eq!(new.status(), 200);
+    let filtered_models: Value = new.json().await.unwrap();
+    assert_eq!(
+        filtered_models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["mock-model"]
+    );
     let edited_audit: Vec<AuditEntry> = admin_get(
         &client,
         &admin,
@@ -942,7 +1008,11 @@ async fn proxy_end_to_end_with_mock_upstream() {
         &admin,
         &token,
         "/keys",
-        &json!({"name": "无限额 key", "provider_id": provider.id}),
+        &json!({
+            "name": "无限额 key",
+            "provider_id": provider.id,
+            "allowed_models": ["mock-model", "bad-model", "no-usage", "no-usage-stream"]
+        }),
     )
     .await
     .json()
@@ -951,6 +1021,10 @@ async fn proxy_end_to_end_with_mock_upstream() {
     let secret_b = created_b.secret.clone();
     assert!(!created_b.key.temporary);
     assert_eq!(created_b.key.expires_at, None);
+    assert_eq!(
+        created_b.key.allowed_models,
+        ["bad-model", "mock-model", "no-usage", "no-usage-stream"]
+    );
 
     let response = client
         .get(format!("{proxy}/models"))
@@ -960,7 +1034,78 @@ async fn proxy_end_to_end_with_mock_upstream() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let models: Value = response.json().await.unwrap();
-    assert_eq!(models["data"][0]["id"], "mock-model");
+    assert_eq!(
+        models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["bad-model", "mock-model", "no-usage", "no-usage-stream"]
+    );
+
+    // Missing model is rejected locally.
+    let chats_before = mock_state.count("chat");
+    let missing_model = proxy_post(
+        &client,
+        &proxy,
+        &secret_b,
+        &json!({"messages": [{"role": "user", "content": "x"}]}),
+    )
+    .await;
+    assert_eq!(missing_model.status(), 400);
+    assert_eq!(error_code(missing_model).await, "invalid_request");
+    assert_eq!(mock_state.count("chat"), chats_before);
+
+    // Narrowing the upstream allowlist immediately narrows the key's effective
+    // models without editing the key. Restore it for the later upstream tests.
+    let restricted_provider = admin_patch(
+        &client,
+        &admin,
+        &token,
+        &format!("/providers/{}", provider.id),
+        &json!({"allowed_models": ["mock-model", "bad-model"]}),
+    )
+    .await;
+    assert_eq!(restricted_provider.status(), 200);
+    let restricted_models: Value = client
+        .get(format!("{proxy}/models"))
+        .header("authorization", format!("Bearer {secret_b}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        restricted_models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["bad-model", "mock-model"]
+    );
+    let chats_before = mock_state.count("chat");
+    let denied = proxy_post(
+        &client,
+        &proxy,
+        &secret_b,
+        &json!({"model": "no-usage", "messages": [{"role": "user", "content": "x"}]}),
+    )
+    .await;
+    assert_eq!(denied.status(), 403);
+    assert_eq!(error_code(denied).await, "model_not_allowed");
+    assert_eq!(mock_state.count("chat"), chats_before);
+    let restored_provider = admin_patch(
+        &client,
+        &admin,
+        &token,
+        &format!("/providers/{}", provider.id),
+        &json!({"allowed_models": ["mock-model", "bad-model", "no-usage", "no-usage-stream"]}),
+    )
+    .await;
+    assert_eq!(restored_provider.status(), 200);
 
     // Upstream 4xx is relayed verbatim and counted as a request with missing usage.
     let response = proxy_post(
@@ -1014,13 +1159,53 @@ async fn proxy_end_to_end_with_mock_upstream() {
     assert_eq!(view.usage.total_tokens, 0);
     assert_eq!(view.status, "active");
 
+    // Clearing a key's own allowlist makes it unusable until models are
+    // checked again, even though its upstream still allows them.
+    let emptied = admin_patch(
+        &client,
+        &admin,
+        &token,
+        &format!("/keys/{}", created_b.key.id),
+        &json!({"name": "无限额 key", "allowed_models": []}),
+    )
+    .await;
+    assert_eq!(emptied.status(), 200);
+    let emptied: KeyView = emptied.json().await.unwrap();
+    assert!(emptied.allowed_models.is_empty());
+    let empty_models: Value = client
+        .get(format!("{proxy}/models"))
+        .header("authorization", format!("Bearer {secret_b}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_models["data"].as_array().unwrap().len(), 0);
+    let chats_before = mock_state.count("chat");
+    let denied = proxy_post(
+        &client,
+        &proxy,
+        &secret_b,
+        &json!({"model": "mock-model", "messages": []}),
+    )
+    .await;
+    assert_eq!(denied.status(), 403);
+    assert_eq!(error_code(denied).await, "model_not_allowed");
+    assert_eq!(mock_state.count("chat"), chats_before);
+
     // --- key C: per-minute request limit ---
     let created_c: CreateKeyResponse = admin_post(
         &client,
         &admin,
         &token,
         "/keys",
-        &json!({"name": "限速 key", "provider_id": provider.id, "max_requests_per_min": 2}),
+        &json!({
+            "name": "限速 key",
+            "provider_id": provider.id,
+            "max_requests_per_min": 2,
+            "allowed_models": ["mock-model"]
+        }),
     )
     .await
     .json()
