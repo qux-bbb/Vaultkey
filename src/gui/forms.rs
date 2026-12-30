@@ -1359,17 +1359,6 @@ fn default_base(kind: &str) -> &'static str {
     }
 }
 
-fn default_model(kind: &str) -> &'static str {
-    match kind {
-        "deepseek" => DEEPSEEK_MODELS[0],
-        _ => "",
-    }
-}
-
-/// Current DeepSeek API models; shown as quick-pick chips for the DeepSeek
-/// provider kind and used for the automatic default model.
-const DEEPSEEK_MODELS: [&str; 2] = ["deepseek-flash", "deepseek-v4-pro"];
-
 fn base_placeholder(kind: &str) -> &'static str {
     match kind {
         "deepseek" => "https://api.deepseek.com/v1",
@@ -1407,7 +1396,6 @@ pub(super) struct ProviderForm {
     kind: String,
     base_url: Entity<InputState>,
     api_key: Entity<InputState>,
-    default_model: Entity<InputState>,
     allowed_models: Entity<TextareaState>,
     extra_headers: Entity<InputState>,
     enabled: bool,
@@ -1440,14 +1428,10 @@ impl ProviderForm {
             .as_ref()
             .map(|p| p.base_url.clone())
             .unwrap_or_else(|| default_base(&kind).to_string());
-        let model_value = existing
-            .as_ref()
-            .and_then(|p| p.default_model.clone())
-            .unwrap_or_else(|| default_model(&kind).to_string());
         let allowed_model_value = existing
             .as_ref()
             .map(|p| p.allowed_models.join("\n"))
-            .unwrap_or_else(|| default_model(&kind).to_string());
+            .unwrap_or_default();
         let headers_value = existing
             .as_ref()
             .filter(|p| !p.extra_headers.is_empty())
@@ -1484,20 +1468,12 @@ impl ProviderForm {
                     )
                 })
         });
-        let default_model = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr(
-                    "用于测试连接 / 说明，例如 deepseek-flash",
-                    "Used for connection tests / notes, e.g. deepseek-flash",
-                ))
-                .default_value(model_value)
-        });
         let allowed_models = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 5)
                 .placeholder(tr(
-                    "每行一个模型 ID，例如 deepseek-flash；留空 = 该上游不允许使用任何模型",
-                    "One model ID per line, e.g. deepseek-flash; empty = no models allowed on this upstream",
+                    "从上游获取模型后勾选，或手动输入模型 ID（每行一个）；留空 = 该上游不允许使用任何模型",
+                    "Fetch models from upstream and tick them, or type model IDs manually (one per line); empty = no models allowed",
                 ))
                 .default_value(allowed_model_value)
         });
@@ -1515,7 +1491,6 @@ impl ProviderForm {
             kind,
             base_url,
             api_key,
-            default_model,
             allowed_models,
             extra_headers,
             enabled,
@@ -1539,20 +1514,6 @@ impl ProviderForm {
                 self.base_url
                     .update(cx, |state, cx| state.set_value(next, window, cx));
             }
-            let old_model = default_model(&self.kind);
-            let current_model = self.default_model.read(cx).value().trim().to_string();
-            if current_model.is_empty() || current_model == old_model {
-                let next = default_model(kind);
-                self.default_model
-                    .update(cx, |state, cx| state.set_value(next, window, cx));
-            }
-            if self.allowed_models.read(cx).value().trim().is_empty() {
-                let next = default_model(kind);
-                if !next.is_empty() {
-                    self.allowed_models
-                        .update(cx, |state, cx| state.set_value(next, window, cx));
-                }
-            }
             let mut headers = self.extra_headers.read(cx).value().trim().to_string();
             if headers.is_empty() || headers == headers_placeholder(&self.kind) {
                 headers = String::new();
@@ -1560,6 +1521,7 @@ impl ProviderForm {
                     .update(cx, |state, cx| state.set_value(headers, window, cx));
             }
         }
+        self.fetched_models.clear();
         self.kind = kind.to_string();
         self.error = None;
         cx.notify();
@@ -1641,7 +1603,6 @@ impl ProviderForm {
         let name = self.name.read(cx).value().trim().to_string();
         let base_url = self.base_url.read(cx).value().trim().to_string();
         let api_key = self.api_key.read(cx).value().trim().to_string();
-        let default_model_text = self.default_model.read(cx).value().trim().to_string();
         let allowed_models_text = self.allowed_models.read(cx).value().trim().to_string();
         let extra_raw = self.extra_headers.read(cx).value().trim().to_string();
         let kind = self.kind.clone();
@@ -1683,7 +1644,6 @@ impl ProviderForm {
                     } else {
                         Some(api_key)
                     },
-                    default_model: Some(default_model_text),
                     allowed_models: Some(allowed_models.clone()),
                     extra_headers: Some(extra_headers),
                     enabled: Some(self.enabled),
@@ -1696,11 +1656,6 @@ impl ProviderForm {
                 kind,
                 base_url,
                 api_key,
-                default_model: if default_model_text.is_empty() {
-                    None
-                } else {
-                    Some(default_model_text)
-                },
                 allowed_models,
                 extra_headers,
                 enabled: Some(self.enabled),
@@ -1776,51 +1731,6 @@ impl Render for ProviderForm {
         let api_key_input = Input::new(&self.api_key)
             .mask_toggle()
             .content_type(InputContentType::Password);
-        let deepseek_model_picker = if self.kind == "deepseek" {
-            let current_model = self.default_model.read(cx).value().trim().to_string();
-            Some(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                        Label::new(tr(
-                            "DeepSeek 模型（设为默认并加入允许列表）",
-                            "DeepSeek models (set default and add to allowlist)",
-                        ))
-                        .id("deepseek-model-label")
-                        .text_size(px(11.))
-                        .text_color(p.muted_fg),
-                    )
-                    .children(DEEPSEEK_MODELS.iter().map(|model| {
-                        let model: &'static str = model;
-                        let button = Button::new(format!("deepseek-model-{model}"))
-                            .small()
-                            .label(model);
-                        let button = if current_model == model {
-                            button.primary()
-                        } else {
-                            button.outline()
-                        };
-                        button.on_click(cx.listener(move |this, _, window, cx| {
-                            this.default_model
-                                .update(cx, |state, cx| state.set_value(model, window, cx));
-                            let current = this.allowed_models.read(cx).value().to_string();
-                            let mut models = parse_model_list(&current);
-                            if !models.iter().any(|existing| existing == model) {
-                                models.push(model.to_string());
-                                this.allowed_models.update(cx, |state, cx| {
-                                    state.set_value(models.join("\n"), window, cx)
-                                });
-                            }
-                            this.error = None;
-                            cx.notify();
-                        }))
-                    })),
-            )
-        } else {
-            None
-        };
         let allowed_now = parse_model_list(self.allowed_models.read(cx).value().as_ref());
         let fetched_models_picker = if self.fetched_models.is_empty() {
             None
@@ -1958,17 +1868,6 @@ impl Render for ProviderForm {
                 },
                 api_key_input,
             ))
-            .child(labeled(
-                p,
-                tr(
-                    "默认模型（仅连接测试 / 预填；不限制下游）",
-                    "Default model (for connection tests / suggestion only; does not restrict clients)",
-                ),
-                Input::new(&self.default_model),
-            ))
-            .when_some(deepseek_model_picker, |element, picker| {
-                element.child(picker)
-            })
             .child(
                 v_flex()
                     .id("form-field-allowed-models")
@@ -2092,7 +1991,7 @@ impl Render for ProviderForm {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEEPSEEK_MODELS, default_model, parse_custom_expiry, parse_model_list};
+    use super::{parse_custom_expiry, parse_model_list};
 
     #[test]
     fn custom_expiry_accepts_documented_formats_and_rejects_garbage() {
@@ -2110,15 +2009,9 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_uses_current_model_lineup() {
-        assert_eq!(default_model("deepseek"), "deepseek-flash");
-        assert_eq!(DEEPSEEK_MODELS, ["deepseek-flash", "deepseek-v4-pro"],);
-    }
-
-    #[test]
     fn allowed_model_text_accepts_lines_commas_and_deduplicates() {
-        let parsed = parse_model_list("deepseek-flash,\n deepseek-v4-pro\r\n;deepseek-flash\n\n");
-        assert_eq!(parsed, ["deepseek-flash", "deepseek-v4-pro"]);
+        let parsed = parse_model_list("model-a,\n model-b\r\n;model-a\n\n");
+        assert_eq!(parsed, ["model-a", "model-b"]);
         assert!(parse_model_list(" , \n ; ").is_empty());
     }
 }

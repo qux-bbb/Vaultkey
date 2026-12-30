@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS provider (
     base_url             TEXT NOT NULL,
     api_key_cipher       BLOB NOT NULL,
     key_hint             TEXT NOT NULL DEFAULT '',
-    default_model        TEXT,
     allowed_models       TEXT NOT NULL DEFAULT '[]',
     extra_headers        TEXT NOT NULL DEFAULT '{}',
     enabled              INTEGER NOT NULL DEFAULT 1,
@@ -215,7 +214,7 @@ impl Store {
     pub fn list_providers(&self) -> Result<Vec<ProviderView>, StoreError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, name, kind, base_url, default_model, allowed_models, extra_headers, enabled,
+            "SELECT id, name, kind, base_url, allowed_models, extra_headers, enabled,
                     key_hint, inject_stream_usage, created_at, updated_at
              FROM provider ORDER BY created_at ASC, id ASC",
         )?;
@@ -230,7 +229,7 @@ impl Store {
     pub fn get_provider_view(&self, id: &str) -> Result<ProviderView, StoreError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, name, kind, base_url, default_model, allowed_models, extra_headers, enabled,
+            "SELECT id, name, kind, base_url, allowed_models, extra_headers, enabled,
                     key_hint, inject_stream_usage, created_at, updated_at
              FROM provider WHERE id = ?1",
             params![id],
@@ -248,7 +247,7 @@ impl Store {
         let conn = self.lock();
         let (view, cipher) = conn
             .query_row(
-                "SELECT id, name, kind, base_url, default_model, allowed_models, extra_headers,
+                "SELECT id, name, kind, base_url, allowed_models, extra_headers,
                         enabled, key_hint, inject_stream_usage, created_at, updated_at, api_key_cipher
                  FROM provider WHERE id = ?1",
                 params![id],
@@ -297,7 +296,6 @@ impl Store {
         let kind = validate_kind(&req.kind)?;
         let base_url = clean_base_url(&req.base_url)?;
         let api_key = validate_secret(&req.api_key, "API key")?;
-        let default_model = clean_optional(req.default_model.as_deref());
         let allowed_models = clean_model_list(req.allowed_models)?;
         let allowed_json = serde_json::to_string(&allowed_models).unwrap_or_else(|_| "[]".into());
         let extra_headers = validate_headers(&req.extra_headers)?;
@@ -312,9 +310,9 @@ impl Store {
             let conn = self.lock();
             conn.execute(
                 "INSERT INTO provider (id, name, kind, base_url, api_key_cipher, key_hint,
-                                       default_model, allowed_models, extra_headers, enabled,
+                                       allowed_models, extra_headers, enabled,
                                        inject_stream_usage, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
                 params![
                     id,
                     name,
@@ -322,7 +320,6 @@ impl Store {
                     base_url,
                     cipher,
                     hint,
-                    default_model,
                     allowed_json,
                     extra_json,
                     enabled as i64,
@@ -349,9 +346,6 @@ impl Store {
         }
         if let Some(base_url) = req.base_url {
             current.view.base_url = clean_base_url(&base_url)?;
-        }
-        if let Some(default_model) = req.default_model {
-            current.view.default_model = clean_optional(Some(&default_model));
         }
         if let Some(allowed_models) = req.allowed_models {
             current.view.allowed_models = clean_model_list(allowed_models)?;
@@ -385,8 +379,8 @@ impl Store {
             let changed = if let Some(cipher) = cipher {
                 conn.execute(
                     "UPDATE provider SET name=?2, kind=?3, base_url=?4, api_key_cipher=?5,
-                            key_hint=?6, default_model=?7, allowed_models=?8,
-                            extra_headers=?9, enabled=?10, inject_stream_usage=?11, updated_at=?12
+                            key_hint=?6, allowed_models=?7, extra_headers=?8, enabled=?9,
+                            inject_stream_usage=?10, updated_at=?11
                      WHERE id=?1",
                     params![
                         id,
@@ -395,7 +389,6 @@ impl Store {
                         current.view.base_url,
                         cipher,
                         current.view.key_hint,
-                        current.view.default_model,
                         allowed_json,
                         extra_json,
                         current.view.enabled as i64,
@@ -405,16 +398,14 @@ impl Store {
                 )?
             } else {
                 conn.execute(
-                    "UPDATE provider SET name=?2, kind=?3, base_url=?4, default_model=?5,
-                            allowed_models=?6, extra_headers=?7, enabled=?8,
-                            inject_stream_usage=?9, updated_at=?10
+                    "UPDATE provider SET name=?2, kind=?3, base_url=?4, allowed_models=?5,
+                            extra_headers=?6, enabled=?7, inject_stream_usage=?8, updated_at=?9
                      WHERE id=?1",
                     params![
                         id,
                         current.view.name,
                         current.view.kind,
                         current.view.base_url,
-                        current.view.default_model,
                         allowed_json,
                         extra_json,
                         current.view.enabled as i64,
@@ -1083,7 +1074,6 @@ fn map_provider_row(row: &Row<'_>) -> rusqlite::Result<ProviderView> {
         name: row.get("name")?,
         kind: row.get("kind")?,
         base_url: row.get("base_url")?,
-        default_model: row.get("default_model")?,
         allowed_models: parse_allowed_models(row.get("allowed_models")?),
         extra_headers,
         enabled: row.get::<_, i64>("enabled")? != 0,
@@ -1228,12 +1218,6 @@ fn validate_secret(raw: &str, label: &str) -> Result<String, StoreError> {
         return Err(StoreError::Validation(format!("{label}格式无效")));
     }
     Ok(value.to_string())
-}
-
-fn clean_optional(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
 }
 
 /// Normalize a model allowlist: trim entries, drop blanks, reject line breaks

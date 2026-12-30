@@ -2792,16 +2792,6 @@ impl AppRoot {
                     .text_size(px(11.))
                     .text_color(p.muted_fg)
                     .into_any_element(),
-                    Label::new(match provider.default_model.as_deref() {
-                        Some(model) => tr_string(
-                            format!("默认模型：{model}"),
-                            format!("Default model: {model}"),
-                        ),
-                        None => tr("默认模型：未设置", "Default model: not set").to_string(),
-                    })
-                    .text_size(px(11.))
-                    .text_color(p.muted_fg)
-                    .into_any_element(),
                 ];
                 let allowed_label = if provider.allowed_models.is_empty() {
                     tr(
@@ -3028,8 +3018,8 @@ impl AppRoot {
             .child(providers_body)
             .child(
                 Label::new(tr(
-                    "Base URL 请填写到版本前缀（例如 https://api.deepseek.com/v1）。测试会优先请求 /models，失败时以默认模型发一条 max_tokens=1 的最小 Chat 请求。",
-                    "Use a Base URL including the version prefix (for example https://api.deepseek.com/v1). Tests try /models first, then fall back to a minimal Chat request (max_tokens=1) with the default model.",
+                    "Base URL 请填写到版本前缀（例如 https://api.deepseek.com/v1）。允许模型由「从上游获取模型」填入，也可手动填写；测试会优先请求 /models，不可用时用允许模型中的第一个发一条 max_tokens=1 的最小 Chat 请求。",
+                    "Use a Base URL including the version prefix (for example https://api.deepseek.com/v1). Fill allowed models with Fetch from upstream or manually; tests try /models first, then fall back to a minimal Chat request (max_tokens=1) with the first allowed model.",
                 ))
                 .text_size(px(11.))
                 .text_color(p.muted_fg),

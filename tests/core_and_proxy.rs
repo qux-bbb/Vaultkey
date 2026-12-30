@@ -69,7 +69,6 @@ fn crypto_store_and_key_lifecycle() {
                 kind: "deepseek".into(),
                 base_url: " https://api.deepseek.com/v1/ ".into(),
                 api_key: upstream_key.into(),
-                default_model: Some("deepseek-flash".into()),
                 allowed_models: vec![
                     "deepseek-v4-pro".into(),
                     "deepseek-flash".into(),
@@ -326,7 +325,6 @@ fn crypto_store_and_key_lifecycle() {
                 kind: "openai_compat".into(),
                 base_url: "https://example.com/v1".into(),
                 api_key: "sk-old-1111".into(),
-                default_model: Some("old-model".into()),
                 allowed_models: vec!["old-model".into(), "new-model".into()],
                 extra_headers: BTreeMap::new(),
                 enabled: Some(true),
@@ -343,7 +341,6 @@ fn crypto_store_and_key_lifecycle() {
                 kind: Some("opencode_go".into()),
                 base_url: Some("https://example.com/v1/".into()),
                 api_key: Some("sk-new-9999".into()),
-                default_model: Some(String::new()),
                 allowed_models: Some(vec!["kept-model".into(), "kept-model".into()]),
                 extra_headers: Some(BTreeMap::from([(
                     "x-opencode-session".to_string(),
@@ -357,7 +354,6 @@ fn crypto_store_and_key_lifecycle() {
     assert_eq!(updated.name, "改名后的上游");
     assert_eq!(updated.kind, "opencode_go");
     assert_eq!(updated.key_hint, "••••9999");
-    assert_eq!(updated.default_model, None);
     assert_eq!(updated.allowed_models, ["kept-model"]);
     assert!(!updated.enabled);
     assert!(!updated.inject_stream_usage);
@@ -664,7 +660,6 @@ async fn proxy_end_to_end_with_mock_upstream() {
             "kind": "openai_compat",
             "base_url": format!("http://{mock_addr}/v1"),
             "api_key": "up_secret_1234",
-            "default_model": "mock-model",
             "allowed_models": ["mock-model", "bad-model", "no-usage", "no-usage-stream"],
             "extra_headers": {"x-test-header": "abc"}
         }),

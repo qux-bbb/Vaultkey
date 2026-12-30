@@ -135,7 +135,7 @@ async fn probe(client: &Client, provider: &ProviderSecret, started: Instant) -> 
                 return ok_result(started, detail, models, status.as_u16());
             }
             Err(_) => {
-                if let Some(model) = provider.view.default_model.as_deref() {
+                if let Some(model) = provider.view.allowed_models.first().map(String::as_str) {
                     return probe_chat(client, provider, started, model).await;
                 }
                 return failure(
@@ -143,7 +143,7 @@ async fn probe(client: &Client, provider: &ProviderSecret, started: Instant) -> 
                     "bad_response",
                     Some(status.as_u16()),
                     &text,
-                    "上游返回了无法解析的 /models 响应",
+                    "上游返回了无法解析的 /models 响应；请用「从上游获取模型」确认列表，或在「允许模型」中至少填写一个模型后重新测试",
                 );
             }
         }
@@ -169,7 +169,7 @@ async fn probe(client: &Client, provider: &ProviderSecret, started: Instant) -> 
         );
     }
     if matches!(code, 400 | 404 | 405 | 422 | 501) {
-        if let Some(model) = provider.view.default_model.as_deref() {
+        if let Some(model) = provider.view.allowed_models.first().map(String::as_str) {
             return probe_chat(client, provider, started, model).await;
         }
         return failure(
@@ -177,7 +177,7 @@ async fn probe(client: &Client, provider: &ProviderSecret, started: Instant) -> 
             "models_unavailable",
             Some(code),
             &text,
-            "上游未提供可用的 /models 接口；请填写默认模型后重新测试",
+            "上游未提供可用的 /models 接口；请先在「允许模型」里至少填写一个模型后重新测试",
         );
     }
     failure(
@@ -321,15 +321,15 @@ mod tests {
     fn upstream_model_ids_are_parsed_deduplicated_and_sorted() {
         let parsed = parse_model_ids(
             r#"{"object":"list","data":[
-                {"id":"deepseek-v4-pro","object":"model"},
-                {"id":" deepseek-flash "},
-                {"id":"deepseek-flash"},
+                {"id":"model-b","object":"model"},
+                {"id":" model-a "},
+                {"id":"model-a"},
                 {"id":""},
                 {"object":"model"}
             ]}"#,
         )
         .unwrap();
-        assert_eq!(parsed, ["deepseek-flash", "deepseek-v4-pro"]);
+        assert_eq!(parsed, ["model-a", "model-b"]);
         assert!(parse_model_ids("not json").is_err());
         assert!(parse_model_ids(r#"{"data":[]}"#).is_err());
         assert!(parse_model_ids(r#"{"models":["x"]}"#).is_err());

@@ -29,7 +29,6 @@ pub struct ProviderView {
     pub name: String,
     pub kind: String,
     pub base_url: String,
-    pub default_model: Option<String>,
     /// Model IDs this upstream is allowed to forward. Empty denies all models.
     #[serde(default)]
     pub allowed_models: Vec<String>,
@@ -54,8 +53,6 @@ pub struct CreateProviderRequest {
     pub kind: String,
     pub base_url: String,
     pub api_key: String,
-    #[serde(default)]
-    pub default_model: Option<String>,
     /// Model IDs clients may use through this upstream. Empty denies all.
     #[serde(default)]
     pub allowed_models: Vec<String>,
@@ -73,8 +70,6 @@ pub struct UpdateProviderRequest {
     pub kind: Option<String>,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
-    /// `Some("")` clears the default model.
-    pub default_model: Option<String>,
     #[serde(default)]
     pub allowed_models: Option<Vec<String>>,
     pub extra_headers: Option<BTreeMap<String, String>>,
@@ -376,13 +371,13 @@ mod tests {
 
     #[test]
     fn effective_models_intersect_and_empty_denies() {
-        let provider = vec!["deepseek-flash".to_string(), "deepseek-v4-pro".to_string()];
+        let provider = vec!["model-a".to_string(), "model-b".to_string()];
         assert_eq!(
             effective_allowed_models(
                 &provider,
-                &["deepseek-v4-pro".to_string(), "not-allowed".to_string()]
+                &["model-b".to_string(), "not-allowed".to_string()]
             ),
-            ["deepseek-v4-pro"]
+            ["model-b"]
         );
         assert!(effective_allowed_models(&provider, &[]).is_empty());
         assert!(effective_allowed_models(&[], &provider).is_empty());
