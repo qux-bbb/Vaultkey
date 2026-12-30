@@ -82,6 +82,24 @@ pub struct UpdateProviderRequest {
     pub inject_stream_usage: Option<bool>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProviderModelsRequest {
+    /// Optional saved provider. When `api_key` is empty, its stored key is
+    /// used; Base URL and extra headers come from the form being edited.
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub extra_headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProviderModelsResponse {
+    pub models: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct TestResult {
     pub ok: bool,

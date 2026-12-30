@@ -11,6 +11,7 @@
 | GET | `/health` | 无令牌健康检查（GUI 用来探测后台） |
 | GET | `/admin/overview` | 计数、端口、保护模式、启动时间 |
 | GET / POST | `/admin/providers` | 列表 / 创建（`api_key` 只在写入时提交，不返回）；`allowed_models` 为允许模型数组，空数组表示禁止转发 |
+| POST | `/admin/providers/models` | 用当前 `base_url`、`extra_headers` 和 `api_key`（或 `provider_id` 对应的已保存 API key）请求上游 `/models`，返回 `{ "models": ["id", …] }`；上游失败或无法解析返回 502 `models_fetch_failed` |
 | PATCH / DELETE | `/admin/providers/{id}` | 更新 / 删除（仍被虚拟 key 引用时 409）；PATCH 可用 `allowed_models` 数组替换允许模型 |
 | POST | `/admin/providers/{id}/test` | 测试连接，返回 `TestResult` |
 | POST | `/admin/providers/{id}/reveal` | 解密返回上游真实 API key，并写入 `provider_access_log` |

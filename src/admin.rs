@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::models::*;
-use crate::service::test_provider;
+use crate::service::{fetch_models, test_provider};
 use crate::state::AppState;
 use crate::store::StoreError;
+use crate::util::{normalize_base_url, validate_base_url};
 
 const ADMIN_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -30,6 +31,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/admin/providers",
             get(list_providers).post(create_provider),
         )
+        .route("/admin/providers/models", post(fetch_provider_models))
         .route(
             "/admin/providers/{id}",
             patch(update_provider).delete(delete_provider),
@@ -185,6 +187,44 @@ async fn test_provider_endpoint(
     };
     let result = test_provider(&state.http, &secret).await;
     Json(result).into_response()
+}
+
+/// Fetch model IDs from an upstream `/models` endpoint for the provider
+/// editor. Uses the submitted (possibly unsaved) Base URL and headers, plus
+/// the submitted API key or the stored key of `provider_id` when it is empty.
+async fn fetch_provider_models(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ProviderModelsRequest>,
+) -> Response {
+    if let Err(message) = validate_base_url(&req.base_url) {
+        return error_response(StatusCode::BAD_REQUEST, "validation_error", message);
+    }
+    let base_url = normalize_base_url(&req.base_url);
+    let api_key = match req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        Some(key) => key.to_string(),
+        None => match req.provider_id.as_deref() {
+            Some(id) => match state.store.get_provider_secret(&state.master_key, id) {
+                Ok(secret) => secret.api_key,
+                Err(error) => return store_error(error),
+            },
+            None => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "validation_error",
+                    "请先填写 API key，或指定已保存的上游服务",
+                );
+            }
+        },
+    };
+    match fetch_models(&state.http, &base_url, &api_key, &req.extra_headers).await {
+        Ok(models) => Json(ProviderModelsResponse { models }).into_response(),
+        Err(message) => error_response(StatusCode::BAD_GATEWAY, "models_fetch_failed", message),
+    }
 }
 
 /// Explicitly reveal the saved upstream API key (audited in provider_access_log).

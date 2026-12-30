@@ -712,6 +712,55 @@ async fn proxy_end_to_end_with_mock_upstream() {
     .unwrap();
     assert_eq!(revealed_provider.secret, "up_secret_1234");
 
+    // The provider editor can ask Vaultkey to fetch /models either with the
+    // stored key of an existing provider or with an unsaved form's key.
+    let fetched_saved: ProviderModelsResponse = admin_post(
+        &client,
+        &admin,
+        &token,
+        "/providers/models",
+        &json!({
+            "provider_id": provider.id,
+            "base_url": format!("http://{mock_addr}/v1"),
+            "extra_headers": {"x-test-header": "abc"}
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(fetched_saved.models, ["mock-model"]);
+    let models_call = mock_state.last("models");
+    assert_eq!(models_call["authorization"], "Bearer up_secret_1234");
+    assert_eq!(models_call["x_test_header"], "abc");
+
+    let fetched_unsaved: ProviderModelsResponse = admin_post(
+        &client,
+        &admin,
+        &token,
+        "/providers/models",
+        &json!({
+            "base_url": format!("http://{mock_addr}/v1"),
+            "api_key": "up_secret_1234",
+            "extra_headers": {"x-test-header": "abc"}
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(fetched_unsaved.models, ["mock-model"]);
+
+    let missing_key = admin_post(
+        &client,
+        &admin,
+        &token,
+        "/providers/models",
+        &json!({"base_url": format!("http://{mock_addr}/v1")}),
+    )
+    .await;
+    assert_eq!(missing_key.status(), 400);
+
     // --- key A: temporary, soft budget 30 tokens, 5 rpm ---
     let response = admin_post(
         &client,

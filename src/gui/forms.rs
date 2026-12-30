@@ -21,8 +21,8 @@ use gpui_kit::{ClipboardItem, Entity, FontWeight, Window, div, px};
 use serde_json::Value;
 use vaultkey::config::AppConfig;
 use vaultkey::models::{
-    CreateKeyRequest, CreateProviderRequest, KeyView, ProviderView, UpdateKeyRequest,
-    UpdateProviderRequest,
+    CreateKeyRequest, CreateProviderRequest, KeyView, ProviderModelsRequest, ProviderView,
+    UpdateKeyRequest, UpdateProviderRequest,
 };
 use vaultkey::util::{format_local, now_secs, thousands};
 
@@ -80,6 +80,37 @@ fn parse_model_list(raw: &str) -> Vec<String> {
         }
     }
     out
+}
+
+fn parse_extra_headers(raw: &str) -> Result<BTreeMap<String, String>, String> {
+    if raw.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    match serde_json::from_str::<Value>(raw.trim()) {
+        Ok(Value::Object(map)) => {
+            let mut out = BTreeMap::new();
+            for (key, value) in map {
+                match value {
+                    Value::String(text) => {
+                        out.insert(key, text);
+                    }
+                    _ => {
+                        return Err(tr(
+                            "附加请求头必须是 JSON 对象，且每个值都是字符串",
+                            "Extra headers must be a JSON object with string values",
+                        )
+                        .into());
+                    }
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(tr(
+            "附加请求头需要是 JSON 对象，例如 {\"x-opencode-session\":\"…\"}",
+            "Extra headers must be a JSON object, e.g. {\"x-opencode-session\":\"…\"}",
+        )
+        .into()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1381,6 +1412,8 @@ pub(super) struct ProviderForm {
     extra_headers: Entity<InputState>,
     enabled: bool,
     inject_stream_usage: bool,
+    fetched_models: Vec<String>,
+    fetching_models: bool,
     error: Option<String>,
     submitting: bool,
 }
@@ -1487,6 +1520,8 @@ impl ProviderForm {
             extra_headers,
             enabled,
             inject_stream_usage,
+            fetched_models: Vec::new(),
+            fetching_models: false,
             error: None,
             submitting: false,
         }
@@ -1530,6 +1565,75 @@ impl ProviderForm {
         cx.notify();
     }
 
+    fn fetch_models_now(&mut self, cx: &mut Context<Self>) {
+        if self.fetching_models || self.submitting {
+            return;
+        }
+        let base_url = self.base_url.read(cx).value().trim().to_string();
+        if base_url.is_empty() {
+            self.error = Some(tr("请先填写 Base URL", "Enter the Base URL first").into());
+            cx.notify();
+            return;
+        }
+        let api_key = self.api_key.read(cx).value().trim().to_string();
+        if self.editing_id.is_none() && api_key.is_empty() {
+            self.error = Some(tr("请先填写 API key", "Enter the API key first").into());
+            cx.notify();
+            return;
+        }
+        let extra_raw = self.extra_headers.read(cx).value().trim().to_string();
+        let extra_headers = match parse_extra_headers(&extra_raw) {
+            Ok(headers) => headers,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let request = ProviderModelsRequest {
+            provider_id: self.editing_id.clone(),
+            base_url,
+            api_key: if api_key.is_empty() {
+                None
+            } else {
+                Some(api_key)
+            },
+            extra_headers,
+        };
+        let config = self.config.clone();
+        self.error = None;
+        self.fetching_models = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let client = api_client(&config)?;
+            client.fetch_provider_models(&request)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, _window, cx| {
+                this.fetching_models = false;
+                match result {
+                    Ok(response) if response.models.is_empty() => {
+                        this.error = Some(
+                            tr(
+                                "上游 /models 没有返回可用的模型 ID",
+                                "The upstream /models endpoint returned no usable model IDs",
+                            )
+                            .into(),
+                        );
+                    }
+                    Ok(response) => {
+                        this.fetched_models = response.models;
+                        this.error = None;
+                    }
+                    Err(message) => this.error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
@@ -1558,43 +1662,12 @@ impl ProviderForm {
             return;
         }
         let allowed_models = parse_model_list(&allowed_models_text);
-        let extra_headers: BTreeMap<String, String> = if extra_raw.is_empty() {
-            BTreeMap::new()
-        } else {
-            match serde_json::from_str::<Value>(&extra_raw) {
-                Ok(Value::Object(map)) => {
-                    let mut out = BTreeMap::new();
-                    for (key, value) in map {
-                        match value {
-                            Value::String(text) => {
-                                out.insert(key, text);
-                            }
-                            _ => {
-                                self.error = Some(
-                                    tr(
-                                        "附加请求头必须是 JSON 对象，且每个值都是字符串",
-                                        "Extra headers must be a JSON object with string values",
-                                    )
-                                    .into(),
-                                );
-                                cx.notify();
-                                return;
-                            }
-                        }
-                    }
-                    out
-                }
-                _ => {
-                    self.error = Some(
-                        tr(
-                            "附加请求头需要是 JSON 对象，例如 {\"x-opencode-session\":\"…\"}",
-                            "Extra headers must be a JSON object, e.g. {\"x-opencode-session\":\"…\"}",
-                        )
-                        .into(),
-                    );
-                    cx.notify();
-                    return;
-                }
+        let extra_headers = match parse_extra_headers(&extra_raw) {
+            Ok(headers) => headers,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
             }
         };
 
@@ -1748,6 +1821,110 @@ impl Render for ProviderForm {
         } else {
             None
         };
+        let allowed_now = parse_model_list(self.allowed_models.read(cx).value().as_ref());
+        let fetched_models_picker = if self.fetched_models.is_empty() {
+            None
+        } else {
+            let checks: Vec<_> = self
+                .fetched_models
+                .iter()
+                .map(|model| {
+                    let model = model.clone();
+                    let for_change = model.clone();
+                    Checkbox::new(format!("provider-fetched-model-{model}"))
+                        .small()
+                        .checked(allowed_now.contains(&model))
+                        .label(model)
+                        .on_change(cx.listener(move |this, checked, window, cx| {
+                            let mut models =
+                                parse_model_list(this.allowed_models.read(cx).value().as_ref());
+                            if *checked {
+                                if !models.contains(&for_change) {
+                                    models.push(for_change.clone());
+                                }
+                            } else {
+                                models.retain(|item| item != &for_change);
+                            }
+                            models.sort();
+                            this.allowed_models.update(cx, |state, cx| {
+                                state.set_value(models.join("\n"), window, cx)
+                            });
+                            this.error = None;
+                            cx.notify();
+                        }))
+                })
+                .collect();
+            Some(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Label::new(tr_string(
+                                    format!(
+                                        "从上游获取到 {} 个模型，勾选加入允许列表",
+                                        self.fetched_models.len()
+                                    ),
+                                    format!(
+                                        "Fetched {} models from upstream; tick to allow",
+                                        self.fetched_models.len()
+                                    ),
+                                ))
+                                .text_size(px(11.))
+                                .text_color(p.muted_fg),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("provider-fetched-all")
+                                            .xsmall()
+                                            .ghost()
+                                            .label(tr("全选", "All"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let mut models = parse_model_list(
+                                                    this.allowed_models.read(cx).value().as_ref(),
+                                                );
+                                                for model in &this.fetched_models {
+                                                    if !models.contains(model) {
+                                                        models.push(model.clone());
+                                                    }
+                                                }
+                                                models.sort();
+                                                this.allowed_models.update(cx, |state, cx| {
+                                                    state.set_value(models.join("\n"), window, cx)
+                                                });
+                                                this.error = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("provider-fetched-clear")
+                                            .xsmall()
+                                            .ghost()
+                                            .label(tr("清空", "Clear"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.allowed_models.update(cx, |state, cx| {
+                                                    state.set_value("", window, cx)
+                                                });
+                                                this.error = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(h_flex().gap_3().items_center().flex_wrap().children(checks))
+                    .into_any_element(),
+            )
+        };
 
         v_flex()
             .gap_4()
@@ -1792,21 +1969,61 @@ impl Render for ProviderForm {
             .when_some(deepseek_model_picker, |element, picker| {
                 element.child(picker)
             })
-            .child(labeled(
-                p,
-                tr(
-                    "允许模型（每行一个；留空 = 该上游不允许使用任何模型）",
-                    "Allowed models (one per line; empty = this upstream allows no models)",
-                ),
-                Textarea::new(&self.allowed_models).w_full(),
-            ))
-            .child(hint(
-                p,
-                tr(
-                    "下游请求的 model 必须同时出现在这里和对应虚拟密钥的允许模型中。",
-                    "A request's model must appear both here and in the virtual key's allowed models.",
-                ),
-            ))
+            .child(
+                v_flex()
+                    .id("form-field-allowed-models")
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Label::new(tr("允许模型", "Allowed models"))
+                                    .text_size(px(12.))
+                                    .text_color(p.muted_fg),
+                            )
+                            .child(
+                                Button::new("provider-fetch-models")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .label(if self.fetching_models {
+                                        tr("获取中…", "Fetching…")
+                                    } else {
+                                        tr("从上游获取模型", "Fetch from upstream")
+                                    })
+                                    .loading(self.fetching_models)
+                                    .disabled(self.fetching_models || self.submitting)
+                                    .tooltip(tr(
+                                        "请求当前 Base URL 的 /models；API key 留空时使用已保存的 key",
+                                        "Request /models at the current Base URL; uses the stored key when empty",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fetch_models_now(cx)
+                                    })),
+                            ),
+                    )
+                    .child(Textarea::new(&self.allowed_models).w_full())
+                    .child(hint(
+                        p,
+                        tr(
+                            "每行一个模型 ID（也支持逗号 / 空格分隔）；留空 = 该上游不允许使用任何模型。",
+                            "One model ID per line (commas / spaces also work); empty = this upstream allows no models.",
+                        ),
+                    ))
+                    .when_some(fetched_models_picker, |element, picker| {
+                        element.child(picker)
+                    })
+                    .child(hint(
+                        p,
+                        tr(
+                            "下游请求的 model 必须同时出现在这里和对应虚拟密钥的允许模型中。",
+                            "A request's model must appear both here and in the virtual key's allowed models.",
+                        ),
+                    )),
+            )
             .child(labeled(
                 p,
                 tr("附加请求头", "Extra headers"),

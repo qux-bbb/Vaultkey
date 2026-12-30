@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use vaultkey::config::{AppConfig, ensure_admin_token};
 use vaultkey::models::{
     CreateKeyRequest, CreateKeyResponse, CreateProviderRequest, DailyOverview, KeyView, Overview,
-    ProviderView, RotateKeyResponse, SecretResponse, TestResult, UpdateKeyRequest,
-    UpdateProviderRequest,
+    ProviderModelsRequest, ProviderModelsResponse, ProviderView, RotateKeyResponse, SecretResponse,
+    TestResult, UpdateKeyRequest, UpdateProviderRequest,
 };
 
 use super::i18n::{tr, tr_string};
@@ -188,6 +188,17 @@ impl AdminClient {
         self.post_empty(
             &format!("/providers/{id}/reveal"),
             tr("查看上游 API key", "View upstream API key"),
+        )
+    }
+
+    pub fn fetch_provider_models(
+        &self,
+        request: &ProviderModelsRequest,
+    ) -> Result<ProviderModelsResponse, String> {
+        self.post(
+            "/providers/models",
+            request,
+            tr("获取上游模型列表", "Fetch upstream models"),
         )
     }
 

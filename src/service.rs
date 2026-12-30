@@ -36,6 +36,62 @@ pub fn auth_builder(req: RequestBuilder, api_key: &str) -> RequestBuilder {
     req.header(AUTHORIZATION, format!("Bearer {api_key}"))
 }
 
+/// Fetch model IDs from an upstream `/models` endpoint. Used by the provider
+/// editor's "fetch from upstream" button; credentials are sent only in the
+/// request header and never logged here.
+pub async fn fetch_models(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    extra_headers: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let request = with_extra_headers(
+        auth_builder(client.get(&url), api_key).header(ACCEPT, "application/json"),
+        extra_headers,
+    );
+    let response = tokio::time::timeout(TEST_TIMEOUT, request.send())
+        .await
+        .map_err(|_| "请求上游 /models 超时（20 秒）".to_string())?
+        .map_err(|e| format!("无法连接上游服务：{}", truncate_chars(&e.to_string(), 500)))?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "上游 /models 返回 HTTP {}：{}",
+            status.as_u16(),
+            truncate_chars(text.trim(), 600)
+        ));
+    }
+    parse_model_ids(&text)
+}
+
+fn parse_model_ids(text: &str) -> Result<Vec<String>, String> {
+    let json: Value = serde_json::from_str(text)
+        .map_err(|_| "上游返回的 /models 响应不是合法 JSON".to_string())?;
+    let items = json
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "上游 /models 响应缺少 data 数组".to_string())?;
+    let mut models: Vec<String> = Vec::new();
+    for item in items {
+        if let Some(id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            && !models.iter().any(|existing| existing == id)
+        {
+            models.push(id.to_string());
+        }
+    }
+    if models.is_empty() {
+        return Err("上游 /models 没有返回可用的模型 ID".to_string());
+    }
+    models.sort();
+    Ok(models)
+}
+
 pub async fn test_provider(client: &Client, provider: &ProviderSecret) -> TestResult {
     let started = Instant::now();
     match tokio::time::timeout(TEST_TIMEOUT, probe(client, provider, started)).await {
@@ -254,5 +310,28 @@ fn network_failure(started: Instant, error: &reqwest::Error) -> TestResult {
         http_status: None,
         raw: Some(truncate_chars(&error.to_string(), 600)),
         models: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_model_ids;
+
+    #[test]
+    fn upstream_model_ids_are_parsed_deduplicated_and_sorted() {
+        let parsed = parse_model_ids(
+            r#"{"object":"list","data":[
+                {"id":"deepseek-v4-pro","object":"model"},
+                {"id":" deepseek-flash "},
+                {"id":"deepseek-flash"},
+                {"id":""},
+                {"object":"model"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed, ["deepseek-flash", "deepseek-v4-pro"]);
+        assert!(parse_model_ids("not json").is_err());
+        assert!(parse_model_ids(r#"{"data":[]}"#).is_err());
+        assert!(parse_model_ids(r#"{"models":["x"]}"#).is_err());
     }
 }
