@@ -138,6 +138,7 @@ LAN 模式是明文 HTTP，虚拟密钥会明文经过局域网，仅建议在�
 
 ## 相关文档
 
+- [常见问题（FAQ）](faq.md)
 - [安全模型与边界](security.md)
 - [开发与验证](development.md)
 - [接口参考](api.md)

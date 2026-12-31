@@ -39,5 +39,6 @@
 ## 相关文档
 
 - [使用指南](guide.md)
+- [常见问题（FAQ）](faq.md)
 - [安全模型与边界](security.md)
 - [开发与验证](development.md)

@@ -42,5 +42,6 @@
 ## 相关文档
 
 - [使用指南](guide.md)
+- [常见问题（FAQ）](faq.md)
 - [开发与验证](development.md)
 - [接口参考](api.md)
