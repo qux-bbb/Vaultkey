@@ -11,13 +11,13 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（16 项）覆盖：
+当前测试（19 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除、模型允许列表规范化 / 去重与 key 子集校验。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计；以及 `/v1/models` 按 key 过滤、上游与 key 模型白名单交集、未允许模型本地 403（不请求上游、不记用量）、缺失模型 400、空 key 列表拒绝调用；管理员模型拉取接口对已保存 provider（复用已存 key）与未保存表单（直接传 key）都正确带认证和附加请求头请求上游 `/models`，缺 key 返回 400。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
-- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口偏好的保存与读取、旧版配置缺少端口字段时的兼容、损坏配置文件降级。
+- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口 / 监听 IP 偏好的保存与读取、旧版配置缺少端口与 `lan_ip` 字段时的兼容、损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
 - `key_status_filter_hides_only_revoked_by_default`：默认只隐藏已吊销状态，未知状态保持可见；全选时包含已吊销。
 - `key_sorting_uses_column_direction_and_newest_first_ties`：名称升序 / 降序、用量降序、状态顺序、到期时间升序（永不过期排最后）。
@@ -27,6 +27,9 @@ cargo build
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
 - `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
 - `firewall_script_is_narrowly_scoped_and_escapes_quotes`：Windows 防火墙脚本限定程序 / 端口 / 专用网络 / LocalSubnet，且正确转义带单引号的路径。
+- `lan_bind_restores_only_an_ip_that_is_still_present`：关闭 LAN 回到回环但仍记住具体 IP；重新开启仅在该 IP 仍属于本机网卡时恢复，缺失或过期时回退 `0.0.0.0` 并清除旧选择。
+- `interfaces_exclude_loopback_unspecified_and_duplicates`：网卡枚举结果过滤回环、未指定、广播、组播和 IPv6，按地址去重并按名称排序。
+- `interface_label_falls_back_to_the_address`：平台未提供网卡名时选择器标签回退为 IP 地址。
 - `provider_kind_order_matches_the_ui`：上游服务类型按钮顺序为 DeepSeek、OpenCode Go、OpenAI 兼容。
 
 ## 打包与发布
@@ -86,9 +89,9 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|---|
 | ![浅色悬停](screenshots/sidebar-hover-light.png) | ![深色悬停](screenshots/sidebar-hover-dark.png) |
 
-| 局域网访问（已开启） |
-|---|
-| ![局域网访问](screenshots/lan-access.png) |
+| 局域网访问：选择具体监听 IP（已开启） | 选择监听 IP 对话框 |
+|---|---|
+| ![局域网访问](screenshots/lan-access.png) | ![选择监听 IP](screenshots/lan-ip-select.png) |
 
 | 配置端口 |
 |---|
@@ -121,9 +124,9 @@ src/
     mod.rs        GPUI Kit 应用根视图、侧边栏、密钥 / 上游 / 接入页
     forms.rs      新建 / 编辑密钥、端口设置与上游表单对话框
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
-    lan.rs        局域网 IP 探测与 Windows 防火墙放行助手
+    lan.rs        局域网 IP 探测、Windows 网卡枚举与防火墙放行助手
     i18n.rs       中英文文案选择（tr / tr_string）与当前界面语言
-    prefs.rs      界面偏好（主题、语言、端口、局域网开关）的本地读写，不含任何密钥
+    prefs.rs      界面偏好（主题、语言、端口、局域网开关与监听 IP）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
 scripts/

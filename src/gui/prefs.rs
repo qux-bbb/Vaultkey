@@ -1,9 +1,10 @@
 //! Small, non-secret desktop preferences persisted next to the vault data.
 //!
 //! These control local presentation (theme, language), the optional LAN-access
-//! toggle and the proxy/admin ports chosen in the desktop app; they contain no
-//! credentials and never reach the proxy or admin API.
+//! toggle and listening IP, and the proxy/admin ports chosen in the desktop
+//! app; they contain no credentials and never reach the proxy or admin API.
 
+use std::net::IpAddr;
 use std::path::Path;
 
 use gpui_kit::component::ThemeMode;
@@ -46,9 +47,12 @@ impl ThemePref {
 pub(crate) struct UiPrefs {
     pub(crate) theme: ThemePref,
     pub(crate) language: Language,
-    /// Whether the desktop app should start the proxy on `0.0.0.0` so other
-    /// devices on the local network can reach it. Defaults to off.
+    /// Whether the desktop app should accept LAN access. Defaults to off.
     pub(crate) lan_access: bool,
+    /// Optional specific LAN listening IP remembered by the desktop app.
+    /// `None` listens on all interfaces (`0.0.0.0`) while `lan_access` is on.
+    /// Kept while LAN access is off so re-enabling restores the choice.
+    pub(crate) lan_ip: Option<IpAddr>,
     /// Ports chosen in the desktop app. `None` keeps the resolved defaults
     /// (useful for older preference files and CLI/environment overrides).
     pub(crate) proxy_port: Option<u16>,
@@ -102,6 +106,7 @@ mod tests {
             theme: ThemePref::Light,
             language: Language::En,
             lan_access: true,
+            lan_ip: Some("192.168.1.20".parse().unwrap()),
             proxy_port: Some(18787),
             admin_port: Some(18788),
         };
@@ -111,6 +116,7 @@ mod tests {
         assert_eq!(ThemePref::Dark.toggled().mode(), ThemeMode::Light);
         assert_eq!(prefs.language.toggled(), Language::Zh);
         assert!(prefs.lan_access);
+        assert_eq!(prefs.lan_ip, Some("192.168.1.20".parse().unwrap()));
         assert_eq!(prefs.proxy_port, Some(18787));
         assert_eq!(prefs.admin_port, Some(18788));
 
@@ -124,6 +130,7 @@ mod tests {
         assert_eq!(legacy.theme, ThemePref::Light);
         assert_eq!(legacy.proxy_port, None);
         assert_eq!(legacy.admin_port, None);
+        assert_eq!(legacy.lan_ip, None);
 
         std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
         assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Light);

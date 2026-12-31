@@ -24,7 +24,8 @@ pub struct AppConfig {
     #[serde(skip)]
     pub admin_port_explicit: bool,
     /// Address the forwarding proxy listens on. Defaults to `127.0.0.1`
-    /// (this machine only); `0.0.0.0` enables access from the local network.
+    /// (this machine only); `0.0.0.0` listens on all IPv4 interfaces, while a
+    /// specific local non-loopback IP exposes only that adapter address.
     pub proxy_bind: IpAddr,
     /// True when the bind address came explicitly from the CLI/environment,
     /// in which case the desktop preference must not override it.

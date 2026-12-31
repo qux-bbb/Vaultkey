@@ -30,13 +30,14 @@ use gpui_kit::component::{
     label::Label,
     notification::{Notification, NotificationType},
     popover::Popover,
+    radio::Radio,
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
     switch::Switch,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, ClipboardItem, FontWeight, Hsla, Window, WindowBounds, WindowOptions, application,
-    div, init, open_window, px, size,
+    App, Bounds, ClipboardItem, FontWeight, Hsla, SharedString, Window, WindowBounds,
+    WindowOptions, application, div, init, open_window, px, size,
 };
 
 use vaultkey::config::AppConfig;
@@ -63,12 +64,30 @@ const COL_ACTIONS: f32 = 260.;
 // Entry point
 // ---------------------------------------------------------------------------
 
-fn lan_bind(enabled: bool) -> IpAddr {
+/// Resolve the bind address from the LAN toggle and an optional specific IP.
+/// With LAN off the proxy always returns to loopback; with LAN on a selected
+/// IP binds only that adapter address, otherwise all IPv4 interfaces.
+fn lan_bind_for_selection(enabled: bool, selected_ip: Option<IpAddr>) -> IpAddr {
     if enabled {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        selected_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
     } else {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     }
+}
+
+/// Pick the startup/toggle bind address from a saved preference. A specific
+/// IP is only restored while it still belongs to an active local adapter;
+/// otherwise fall back to all interfaces and clear the stale selection.
+fn resolve_lan_bind(
+    enabled: bool,
+    saved_ip: Option<IpAddr>,
+    interfaces: &[lan::LanInterface],
+) -> (IpAddr, Option<IpAddr>) {
+    if !enabled {
+        return (lan_bind_for_selection(false, None), saved_ip);
+    }
+    let selected_ip = saved_ip.filter(|ip| interfaces.iter().any(|interface| interface.ip == *ip));
+    (lan_bind_for_selection(true, selected_ip), selected_ip)
 }
 
 /// Gracefully stop the daemon for `old_config`, start it with `new_config`
@@ -140,7 +159,11 @@ pub fn run_gui(mut config: AppConfig) -> Result<(), String> {
     if config.proxy_bind_explicit {
         startup_prefs.lan_access = !config.proxy_bind.is_loopback();
     } else {
-        config.proxy_bind = lan_bind(startup_prefs.lan_access);
+        let interfaces = lan::lan_interfaces();
+        let (bind, selected_ip) =
+            resolve_lan_bind(startup_prefs.lan_access, startup_prefs.lan_ip, &interfaces);
+        config.proxy_bind = bind;
+        startup_prefs.lan_ip = selected_ip;
     }
     // CLI/environment ports win; otherwise restore the ports last applied in
     // the desktop app. Ignore zero or colliding saved values so a damaged
@@ -590,6 +613,8 @@ pub(crate) struct AppRoot {
     test_result: Option<(String, TestResult)>,
     prefs: UiPrefs,
     lan_busy: bool,
+    /// Active adapter IPv4 addresses offered in the listening-IP picker.
+    lan_interfaces: Vec<lan::LanInterface>,
     ports_busy: bool,
     firewall_busy: bool,
     /// Full value of the key created during this GUI session, shown in a
@@ -637,6 +662,7 @@ impl AppRoot {
             test_result: None,
             prefs,
             lan_busy: false,
+            lan_interfaces: lan::lan_interfaces(),
             ports_busy: false,
             firewall_busy: false,
             recent_secret: None,
@@ -678,18 +704,24 @@ impl AppRoot {
         !self.config.proxy_bind.is_loopback()
     }
 
-    /// Stop the current daemon, bind the proxy to all interfaces (or back to
-    /// loopback only), then restart it and persist the choice. The admin API
-    /// always stays on 127.0.0.1; only the forwarding proxy is changed.
+    /// Stop the current daemon, bind the proxy to all interfaces, a remembered
+    /// specific IP, or back to loopback only, then restart it and persist the
+    /// choice. The admin API always stays on 127.0.0.1; only the forwarding
+    /// proxy is changed.
     fn set_lan_access_async(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.lan_busy || self.ports_busy || enabled == self.lan_enabled() {
             return;
         }
+        let interfaces = lan::lan_interfaces();
+        let previous_lan_ip = self.prefs.lan_ip;
+        let (bind, selected_ip) = resolve_lan_bind(enabled, previous_lan_ip, &interfaces);
+        let fell_back = enabled && previous_lan_ip.is_some() && selected_ip.is_none();
         self.lan_busy = true;
+        self.lan_interfaces = interfaces;
         cx.notify();
         let old_config = self.config.clone();
         let mut new_config = old_config.clone();
-        new_config.proxy_bind = lan_bind(enabled);
+        new_config.proxy_bind = bind;
         let task = cx
             .background_executor()
             .spawn(async move { restart_daemon_for_config(old_config, new_config) });
@@ -701,29 +733,49 @@ impl AppRoot {
                     Ok((config, snapshot)) => {
                         this.config = config;
                         this.prefs.lan_access = enabled;
+                        if enabled {
+                            this.prefs.lan_ip = selected_ip;
+                        }
                         if let Err(message) = this.prefs.save(&this.config.data_dir) {
                             toast(window, NotificationType::Error, message, cx);
                         }
+                        this.lan_interfaces = lan::lan_interfaces();
                         this.apply_snapshot(Ok(snapshot));
                         toast(
                             window,
                             NotificationType::Success,
                             if enabled {
-                                tr(
-                                    "局域网访问已开启；其他设备请使用显示的局域网地址",
-                                    "LAN access enabled; other devices should use the LAN address shown below",
-                                )
+                                if let Some(ip) = selected_ip {
+                                    tr_string(
+                                        format!("局域网访问已开启：仅监听 {ip}"),
+                                        format!("LAN access enabled: listening only on {ip}"),
+                                    )
+                                } else if fell_back {
+                                    tr(
+                                        "上次选择的 IP 当前不可用，已改为监听所有网卡（0.0.0.0）",
+                                        "The previously selected IP is unavailable; now listening on all adapters (0.0.0.0)",
+                                    )
+                                    .to_string()
+                                } else {
+                                    tr(
+                                        "局域网访问已开启：正在监听所有网卡（0.0.0.0）",
+                                        "LAN access enabled: listening on all adapters (0.0.0.0)",
+                                    )
+                                    .to_string()
+                                }
                             } else {
                                 tr(
                                     "局域网访问已关闭；代理现在只监听本机",
                                     "LAN access disabled; the proxy now listens on localhost only",
                                 )
+                                .to_string()
                             },
                             cx,
                         );
                     }
                     Err((message, old_config)) => {
                         this.config = old_config;
+                        this.lan_interfaces = lan::lan_interfaces();
                         toast(window, NotificationType::Error, message, cx);
                         this.refresh(cx);
                     }
@@ -732,6 +784,213 @@ impl AppRoot {
             });
         })
         .detach();
+    }
+
+    /// Re-enumerate active adapters without touching the running daemon.
+    fn refresh_lan_interfaces(&mut self, cx: &mut Context<Self>) {
+        if self.lan_busy || self.ports_busy {
+            return;
+        }
+        self.lan_interfaces = lan::lan_interfaces();
+        cx.notify();
+    }
+
+    /// Switch the LAN listener to one specific adapter IP (`Some`) or back to
+    /// all interfaces (`None`). The new address is verified through a daemon
+    /// restart; failures restore the old config and leave prefs untouched.
+    fn set_lan_bind_async(&mut self, selected_ip: Option<IpAddr>, cx: &mut Context<Self>) {
+        if self.lan_busy || self.ports_busy || !self.lan_enabled() {
+            return;
+        }
+        if let Some(ip) = selected_ip
+            && !self
+                .lan_interfaces
+                .iter()
+                .any(|interface| interface.ip == ip)
+        {
+            return;
+        }
+        let new_bind = lan_bind_for_selection(true, selected_ip);
+        if new_bind == self.config.proxy_bind {
+            return;
+        }
+        self.lan_busy = true;
+        cx.notify();
+        let old_config = self.config.clone();
+        let mut new_config = old_config.clone();
+        new_config.proxy_bind = new_bind;
+        let task = cx
+            .background_executor()
+            .spawn(async move { restart_daemon_for_config(old_config, new_config) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.lan_busy = false;
+                match result {
+                    Ok((config, snapshot)) => {
+                        this.config = config;
+                        this.prefs.lan_access = true;
+                        this.prefs.lan_ip = selected_ip;
+                        if let Err(message) = this.prefs.save(&this.config.data_dir) {
+                            toast(window, NotificationType::Error, message, cx);
+                        }
+                        this.lan_interfaces = lan::lan_interfaces();
+                        this.apply_snapshot(Ok(snapshot));
+                        toast(
+                            window,
+                            NotificationType::Success,
+                            if let Some(ip) = selected_ip {
+                                tr_string(
+                                    format!("监听地址已切换为 {ip}，仅该网卡的代理端口开放"),
+                                    format!(
+                                        "Listening address switched to {ip}; only that adapter accepts proxy connections"
+                                    ),
+                                )
+                            } else {
+                                tr(
+                                    "监听地址已切换为所有网卡（0.0.0.0）",
+                                    "Listening address switched to all adapters (0.0.0.0)",
+                                )
+                                .to_string()
+                            },
+                            cx,
+                        );
+                    }
+                    Err((message, old_config)) => {
+                        this.config = old_config;
+                        this.lan_interfaces = lan::lan_interfaces();
+                        toast(window, NotificationType::Error, message, cx);
+                        this.refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_lan_bind_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lan_busy || self.ports_busy || !self.lan_enabled() {
+            return;
+        }
+        self.lan_interfaces = lan::lan_interfaces();
+        let interfaces = self.lan_interfaces.clone();
+        let current_bind = self.config.proxy_bind;
+        let root = cx.entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let p = palette(cx);
+            let all_root = root.clone();
+            let all_option = bind_option_row(
+                "lan-bind-option-all",
+                current_bind.is_unspecified(),
+                tr("所有网卡（0.0.0.0）", "All adapters (0.0.0.0)"),
+                tr(
+                    "同时监听本机每个 IPv4 地址，可从各网段访问",
+                    "Listen on every local IPv4 address, reachable from each subnet",
+                ),
+                p,
+                false,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    all_root.update(cx, |this, cx| this.set_lan_bind_async(None, cx));
+                },
+            );
+            let unknown_current = (!current_bind.is_unspecified()
+                && !current_bind.is_loopback()
+                && !interfaces.iter().any(|interface| interface.ip == current_bind))
+            .then(|| {
+                bind_option_row(
+                    "lan-bind-option-current",
+                    true,
+                    format!("{}", current_bind),
+                    tr(
+                        "当前绑定地址（不在本机网卡列表中）",
+                        "Current bind address (not in the local adapter list)",
+                    ),
+                    p,
+                    true,
+                    |_, _| {},
+                )
+            });
+            let interface_options: Vec<gpui_kit::AnyElement> = interfaces
+                .iter()
+                .map(|interface| {
+                    let ip = interface.ip;
+                    let option_root = root.clone();
+                    bind_option_row(
+                        format!("lan-bind-option-{ip}"),
+                        current_bind == ip,
+                        if interface.name.is_empty() {
+                            ip.to_string()
+                        } else {
+                            interface.name.clone()
+                        },
+                        format!("IPv4 · {ip}"),
+                        p,
+                        false,
+                        move |window, cx| {
+                            window.close_dialog(cx);
+                            option_root.update(cx, |this, cx| {
+                                this.set_lan_bind_async(Some(ip), cx)
+                            });
+                        },
+                    )
+                })
+                .collect();
+            dialog
+                .title(tr("选择监听 IP", "Select listening IP"))
+                .w(px(520.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .w_full()
+                        .child(
+                            Label::new(tr(
+                                "选择后立即重启后台代理并切换监听地址。指定 IP 时，只有该网卡的代理端口会开放；管理 API 始终只在本机监听。",
+                                "Selecting an option restarts the background proxy and switches its listening address. A specific IP exposes the proxy only on that adapter; the admin API always stays local.",
+                            ))
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                        )
+                        .child(
+                            div()
+                                .id("lan-bind-options")
+                                .w_full()
+                                .max_h(px(360.))
+                                .overflow_y_scrollbar()
+                                .child(
+                                    v_flex()
+                                        .gap_2()
+                                        .w_full()
+                                        .when_some(unknown_current, |element, row| {
+                                            element.child(row)
+                                        })
+                                        .child(all_option)
+                                        .when(interfaces.is_empty(), |element| {
+                                            element.child(
+                                                Label::new(tr(
+                                                    "未检测到其他可用的网卡 IPv4 地址，仍可选择监听所有网卡。",
+                                                    "No other active adapter IPv4 addresses were detected; listening on all adapters is still available.",
+                                                ))
+                                                .text_size(px(11.))
+                                                .text_color(p.muted_fg),
+                                            )
+                                        })
+                                        .children(interface_options),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("lan-bind-cancel")
+                                        .label(tr("取消", "Cancel"))
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                ),
+                        ),
+                )
+        });
     }
 
     /// Change the forwarding and admin ports. The daemon is restarted only
@@ -3034,9 +3293,17 @@ impl AppRoot {
         let overview = self.overview.clone();
         let lan_enabled = self.lan_enabled();
         let local_proxy_base = format!("{}/v1", self.config.proxy_url());
+        let fallback_lan_ip = self
+            .lan_interfaces
+            .iter()
+            .map(|interface| interface.ip)
+            .find(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private()))
+            .or_else(|| self.lan_interfaces.first().map(|interface| interface.ip));
         let lan_base = if lan_enabled {
             if self.config.proxy_bind.is_unspecified() {
                 lan::detect_lan_ipv4()
+                    .map(IpAddr::V4)
+                    .or(fallback_lan_ip)
                     .map(|ip| format!("http://{ip}:{}/v1", self.config.proxy_port))
             } else {
                 Some(format!("{}/v1", self.config.proxy_listen_url()))
@@ -3363,6 +3630,79 @@ impl AppRoot {
             .on_change(cx.listener(|this, checked, _, cx| {
                 this.set_lan_access_async(*checked, cx);
             }));
+        let bind_trigger_label = if self.config.proxy_bind.is_unspecified() {
+            tr("所有网卡（0.0.0.0）", "All adapters (0.0.0.0)").to_string()
+        } else if let Some(interface) = self
+            .lan_interfaces
+            .iter()
+            .find(|interface| interface.ip == self.config.proxy_bind)
+        {
+            interface.label()
+        } else {
+            tr_string(
+                format!("{}（当前绑定）", self.config.proxy_bind),
+                format!("{} (current bind)", self.config.proxy_bind),
+            )
+        };
+        let bind_selector = v_flex()
+            .gap_2()
+            .w_full()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Label::new(tr("监听 IP", "Listening IP"))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Button::new("lan-refresh-interfaces")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .label(tr("刷新网卡", "Refresh adapters"))
+                            .disabled(self.lan_busy || self.ports_busy)
+                            .tooltip(tr(
+                                "重新枚举当前启用的网卡 IPv4 地址",
+                                "Re-enumerate active adapter IPv4 addresses",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_lan_interfaces(cx)
+                            })),
+                    ),
+            )
+            .child(
+                Button::new("lan-bind-trigger")
+                    .small()
+                    .outline()
+                    .w_full()
+                    .min_h(px(36.))
+                    .label(bind_trigger_label)
+                    .dropdown_caret(true)
+                    .disabled(self.lan_busy || self.ports_busy)
+                    .tooltip(tr("选择监听 IP", "Select listening IP"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_lan_bind_dialog(window, cx)
+                    })),
+            )
+            .child(
+                Label::new(if self.config.proxy_bind.is_unspecified() {
+                    tr(
+                        "同时监听本机每个 IPv4 地址；下方 Base URL 优先显示主出口地址，其他网卡地址也可访问。",
+                        "Listens on every local IPv4 address; the Base URL below shows the primary outbound address, and other adapter addresses work too.",
+                    )
+                } else {
+                    tr(
+                        "仅监听所选网卡的 IPv4 地址；其他网卡与 127.0.0.1 上的代理端口不会开放。",
+                        "Listens only on the selected adapter's IPv4 address; the proxy port is not open on other adapters or 127.0.0.1.",
+                    )
+                })
+                .text_size(px(11.))
+                .text_color(p.muted_fg),
+            );
         let mut lan_card = v_flex()
             .flex_1()
             .min_w(px(420.))
@@ -3425,6 +3765,7 @@ impl AppRoot {
             );
         }
         if lan_enabled {
+            lan_card = lan_card.child(bind_selector);
             if lan_base.is_none() {
                 lan_card = lan_card.child(
                     Label::new(tr_string(
@@ -3691,9 +4032,62 @@ impl AppRoot {
     }
 }
 
+fn bind_option_row(
+    id: impl Into<String>,
+    checked: bool,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    p: Palette,
+    disabled: bool,
+    on_select: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui_kit::AnyElement {
+    let id = id.into();
+    let title = title.into();
+    let description = description.into();
+    let accessibility_text = format!("{title} · {description}");
+    div()
+        .id(id.clone())
+        .w_full()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded_md()
+        .when(checked, |element| element.bg(p.muted))
+        .child(
+            Radio::new(format!("{id}-radio"))
+                .w_full()
+                .checked(checked)
+                .disabled(disabled)
+                .accessibility_label(accessibility_text)
+                .on_click(move |_, window, cx| on_select(window, cx))
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            Label::new(title)
+                                .id(format!("{id}-title"))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            Label::new(description)
+                                .id(format!("{id}-description"))
+                                .text_size(px(11.))
+                                .text_color(p.muted_fg),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{KeySortColumn, KeyStatusFilter, SortDirection, compare_keys};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use super::{
+        KeySortColumn, KeyStatusFilter, SortDirection, compare_keys, lan, resolve_lan_bind,
+    };
     use vaultkey::models::{KeyView, UsageTotals};
 
     #[test]
@@ -3711,6 +4105,39 @@ mod tests {
         assert!(all.matches("exhausted"));
         assert!(all.matches("expired"));
         assert!(all.matches("revoked"));
+    }
+
+    #[test]
+    fn lan_bind_restores_only_an_ip_that_is_still_present() {
+        let saved: IpAddr = "192.168.1.20".parse().unwrap();
+        let stale: IpAddr = "192.168.1.99".parse().unwrap();
+        let interfaces = vec![lan::LanInterface {
+            name: "Wi-Fi".to_string(),
+            ip: saved,
+        }];
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let all = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+
+        assert_eq!(
+            resolve_lan_bind(false, Some(saved), &interfaces),
+            (loopback, Some(saved)),
+            "turning LAN off returns to loopback but remembers the choice"
+        );
+        assert_eq!(
+            resolve_lan_bind(true, Some(saved), &interfaces),
+            (saved, Some(saved)),
+            "enabling LAN restores a still-present adapter address"
+        );
+        assert_eq!(
+            resolve_lan_bind(true, None, &interfaces),
+            (all, None),
+            "no saved address falls back to all adapters"
+        );
+        assert_eq!(
+            resolve_lan_bind(true, Some(stale), &interfaces),
+            (all, None),
+            "an address that disappeared falls back to all adapters and clears the stale choice"
+        );
     }
 
     fn test_key(
