@@ -255,6 +255,8 @@ pub struct Overview {
     pub key_count: i64,
     pub active_key_count: i64,
     pub total_requests: i64,
+    /// Forwarded requests whose upstream returned a 2xx status.
+    pub successful_requests: i64,
     pub total_tokens: i64,
     pub started_at: i64,
 }

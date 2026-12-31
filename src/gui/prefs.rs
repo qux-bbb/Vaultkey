@@ -53,6 +53,10 @@ pub(crate) struct UiPrefs {
     /// `None` listens on all interfaces (`0.0.0.0`) while `lan_access` is on.
     /// Kept while LAN access is off so re-enabling restores the choice.
     pub(crate) lan_ip: Option<IpAddr>,
+    /// True after the user confirms the guided setup on the Connect step.
+    /// Incomplete setups are derived from live upstream/key/usage state, so
+    /// older preference files without this field still load cleanly.
+    pub(crate) setup_complete: bool,
     /// Ports chosen in the desktop app. `None` keeps the resolved defaults
     /// (useful for older preference files and CLI/environment overrides).
     pub(crate) proxy_port: Option<u16>,
@@ -107,6 +111,7 @@ mod tests {
             language: Language::En,
             lan_access: true,
             lan_ip: Some("192.168.1.20".parse().unwrap()),
+            setup_complete: true,
             proxy_port: Some(18787),
             admin_port: Some(18788),
         };
@@ -117,6 +122,7 @@ mod tests {
         assert_eq!(prefs.language.toggled(), Language::Zh);
         assert!(prefs.lan_access);
         assert_eq!(prefs.lan_ip, Some("192.168.1.20".parse().unwrap()));
+        assert!(prefs.setup_complete);
         assert_eq!(prefs.proxy_port, Some(18787));
         assert_eq!(prefs.admin_port, Some(18788));
 
@@ -131,6 +137,7 @@ mod tests {
         assert_eq!(legacy.proxy_port, None);
         assert_eq!(legacy.admin_port, None);
         assert_eq!(legacy.lan_ip, None);
+        assert!(!legacy.setup_complete);
 
         std::fs::write(dir.path().join(PREFS_FILE), "not json").unwrap();
         assert_eq!(UiPrefs::load(dir.path()).theme, ThemePref::Light);

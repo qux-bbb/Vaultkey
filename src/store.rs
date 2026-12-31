@@ -943,6 +943,11 @@ impl Store {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        let successful_requests: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_record WHERE status_code >= 200 AND status_code < 300",
+            [],
+            |r| r.get(0),
+        )?;
         let active_key_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM virtual_key
              WHERE revoked_at IS NULL
@@ -965,6 +970,7 @@ impl Store {
             key_count,
             active_key_count,
             total_requests,
+            successful_requests,
             total_tokens,
             started_at,
         })

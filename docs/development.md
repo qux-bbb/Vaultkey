@@ -11,13 +11,13 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（19 项）覆盖：
+当前测试（21 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除、模型允许列表规范化 / 去重与 key 子集校验。
 - `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计；以及 `/v1/models` 按 key 过滤、上游与 key 模型白名单交集、未允许模型本地 403（不请求上游、不记用量）、缺失模型 400、空 key 列表拒绝调用；管理员模型拉取接口对已保存 provider（复用已存 key）与未保存表单（直接传 key）都正确带认证和附加请求头请求上游 `/models`，缺 key 返回 400。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
-- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口 / 监听 IP 偏好的保存与读取、旧版配置缺少端口与 `lan_ip` 字段时的兼容、损坏配置文件降级。
+- `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口 / 监听 IP / 接入引导手动确认偏好的保存与读取、旧版配置缺少新增字段时的兼容、损坏配置文件降级。
 - `language_toggles_symmetrically`：中英文切换状态。
 - `key_status_filter_hides_only_revoked_by_default`：默认只隐藏已吊销状态，未知状态保持可见；全选时包含已吊销。
 - `key_sorting_uses_column_direction_and_newest_first_ties`：名称升序 / 降序、用量降序、状态顺序、到期时间升序（永不过期排最后）。
@@ -30,6 +30,8 @@ cargo build
 - `lan_bind_restores_only_an_ip_that_is_still_present`：关闭 LAN 回到回环但仍记住具体 IP；重新开启仅在该 IP 仍属于本机网卡时恢复，缺失或过期时回退 `0.0.0.0` 并清除旧选择。
 - `interfaces_exclude_loopback_unspecified_and_duplicates`：网卡枚举结果过滤回环、未指定、广播、组播和 IPv6，按地址去重并按名称排序。
 - `interface_label_falls_back_to_the_address`：平台未提供网卡名时选择器标签回退为 IP 地址。
+- `setup_stage_advances_with_usable_upstream_key_and_request`：接入引导按“已启用且配置允许模型的上游 → 有可用交集模型的活动密钥 → 收到成功代理请求或手动确认”推进；失败上游、未配置模型、禁用上游与不匹配的密钥不会误判完成。
+- `setup_step_visuals_show_done_current_and_pending`：引导步骤的已完成 / 当前 / 待完成展示状态与进度一致。
 - `provider_kind_order_matches_the_ui`：上游服务类型按钮顺序为 DeepSeek、OpenCode Go、OpenAI 兼容。
 
 ## 打包与发布
@@ -76,6 +78,14 @@ D:\apps\Vaultkey\uninstall.exe /S
 | 新建密钥：勾选该 key 允许的模型 |
 |---|
 | ![新建密钥允许模型](screenshots/new-key-dialog.png) |
+
+| 开始使用：三步接入引导 | 第 3 步：连接客户端 |
+|---|---|
+| ![开始使用](screenshots/getting-started.png) | ![连接客户端](screenshots/setup-connect.png) |
+
+| 接入完成 |
+|---|
+| ![接入完成](screenshots/setup-complete.png) |
 
 | 浅色主题 |
 |---|
@@ -126,7 +136,7 @@ src/
     client.rs     阻塞管理 API 客户端、自动拉起守护进程
     lan.rs        局域网 IP 探测、Windows 网卡枚举与防火墙放行助手
     i18n.rs       中英文文案选择（tr / tr_string）与当前界面语言
-    prefs.rs      界面偏好（主题、语言、端口、局域网开关与监听 IP）的本地读写，不含任何密钥
+    prefs.rs      界面偏好（主题、语言、端口、局域网开关与监听 IP、接入引导确认）的本地读写，不含任何密钥
 tests/
   core_and_proxy.rs
 scripts/

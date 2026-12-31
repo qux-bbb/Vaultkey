@@ -446,9 +446,87 @@ struct ChartDatum {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Setup,
     Keys,
     Providers,
     Guide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetupStage {
+    Upstream,
+    Key,
+    Connect,
+    Done,
+}
+
+impl SetupStage {
+    fn completed_steps(self) -> usize {
+        match self {
+            Self::Upstream => 0,
+            Self::Key => 1,
+            Self::Connect => 2,
+            Self::Done => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetupStepVisual {
+    Done,
+    Current,
+    Pending,
+}
+
+/// An upstream can actually serve a client once it is enabled and has at
+/// least one allowed model.
+fn provider_ready(provider: &ProviderView) -> bool {
+    provider.enabled && !provider.allowed_models.is_empty()
+}
+
+/// A virtual key is usable for setup once it is active on a ready upstream
+/// and the upstream/key allowlist intersection is non-empty.
+fn key_ready(key: &KeyView, providers: &[ProviderView]) -> bool {
+    key.status == "active"
+        && providers.iter().any(|provider| {
+            provider.id == key.provider_id
+                && provider_ready(provider)
+                && !effective_allowed_models(&provider.allowed_models, &key.allowed_models)
+                    .is_empty()
+        })
+}
+
+/// Guided setup is derived from live data rather than a sticky "started"
+/// flag, so deleting an upstream or losing the last usable key brings the
+/// relevant step back. A first successful proxied response (or an explicit
+/// confirmation on the Connect step) completes the guide; failed upstream
+/// calls stay on Connect so the user can fix the upstream first.
+fn setup_stage(
+    providers: &[ProviderView],
+    keys: &[KeyView],
+    successful_requests: i64,
+    setup_confirmed: bool,
+) -> SetupStage {
+    if !providers.iter().any(provider_ready) {
+        SetupStage::Upstream
+    } else if !keys.iter().any(|key| key_ready(key, providers)) {
+        SetupStage::Key
+    } else if setup_confirmed || successful_requests > 0 {
+        SetupStage::Done
+    } else {
+        SetupStage::Connect
+    }
+}
+
+fn setup_step_visual(stage: SetupStage, step: usize) -> SetupStepVisual {
+    let completed = stage.completed_steps();
+    if stage == SetupStage::Done || step < completed {
+        SetupStepVisual::Done
+    } else if step == completed {
+        SetupStepVisual::Current
+    } else {
+        SetupStepVisual::Pending
+    }
 }
 
 /// Which virtual-key statuses are shown in the Keys list. Revoked keys are
@@ -596,6 +674,9 @@ fn compare_keys(
 pub(crate) struct AppRoot {
     pub(crate) config: AppConfig,
     page: Page,
+    /// The first successful snapshot chooses the default landing page once;
+    /// later refreshes must not move the user away from the page they chose.
+    landing_initialized: bool,
     loading: bool,
     connected: bool,
     error: Option<String>,
@@ -617,6 +698,8 @@ pub(crate) struct AppRoot {
     lan_interfaces: Vec<lan::LanInterface>,
     ports_busy: bool,
     firewall_busy: bool,
+    /// A background first-request watcher is active for the Connect step.
+    setup_watch_active: bool,
     /// Full value of the key created during this GUI session, shown in a
     /// dismissible card until the user hides it or creates another one.
     recent_secret: Option<RecentSecret>,
@@ -640,14 +723,15 @@ impl AppRoot {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update_in(cx, |this, _window, cx| {
-                this.apply_snapshot(result);
+                this.apply_snapshot(result, cx);
                 cx.notify();
             });
         })
         .detach();
         Self {
             config,
-            page: Page::Keys,
+            page: Page::Setup,
+            landing_initialized: false,
             loading: true,
             connected: false,
             error: None,
@@ -665,6 +749,7 @@ impl AppRoot {
             lan_interfaces: lan::lan_interfaces(),
             ports_busy: false,
             firewall_busy: false,
+            setup_watch_active: false,
             recent_secret: None,
         }
     }
@@ -704,6 +789,136 @@ impl AppRoot {
         !self.config.proxy_bind.is_loopback()
     }
 
+    fn has_ready_upstream(&self) -> bool {
+        self.providers.iter().any(provider_ready)
+    }
+
+    fn has_ready_key(&self) -> bool {
+        self.keys.iter().any(|key| key_ready(key, &self.providers))
+    }
+
+    /// Newest usable key, used by the guided Connect step to copy the key
+    /// that is most likely the one the user just created.
+    fn ready_key(&self) -> Option<&KeyView> {
+        self.keys
+            .iter()
+            .filter(|key| key_ready(key, &self.providers))
+            .max_by_key(|key| key.created_at)
+    }
+
+    fn setup_stage(&self) -> SetupStage {
+        setup_stage(
+            &self.providers,
+            &self.keys,
+            self.overview
+                .as_ref()
+                .map_or(0, |overview| overview.successful_requests),
+            self.prefs.setup_complete,
+        )
+    }
+
+    fn setup_complete(&self) -> bool {
+        self.prefs.setup_complete || self.setup_stage() == SetupStage::Done
+    }
+
+    /// URL clients should use right now. LAN mode prefers the advertised LAN
+    /// address (or the specific bound IP) and falls back to loopback when no
+    /// LAN address can be found.
+    fn advertised_lan_base(&self) -> Option<String> {
+        if !self.lan_enabled() {
+            return None;
+        }
+        if self.config.proxy_bind.is_unspecified() {
+            let fallback_lan_ip = self
+                .lan_interfaces
+                .iter()
+                .map(|interface| interface.ip)
+                .find(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private()))
+                .or_else(|| self.lan_interfaces.first().map(|interface| interface.ip));
+            lan::detect_lan_ipv4()
+                .map(IpAddr::V4)
+                .or(fallback_lan_ip)
+                .map(|ip| format!("http://{ip}:{}/v1", self.config.proxy_port))
+        } else {
+            Some(format!("{}/v1", self.config.proxy_listen_url()))
+        }
+    }
+
+    fn advertised_client_base(&self) -> String {
+        self.advertised_lan_base()
+            .unwrap_or_else(|| format!("{}/v1", self.config.proxy_url()))
+    }
+
+    /// Watch for the first successful proxied request while the guide is at its Connect
+    /// step. The watcher is independent of the visible page so leaving the
+    /// guide for the Connect/Keys pages still produces completion feedback.
+    fn ensure_setup_watch(&mut self, cx: &mut Context<Self>) {
+        if self.setup_watch_active
+            || self.prefs.setup_complete
+            || self.setup_stage() != SetupStage::Connect
+        {
+            return;
+        }
+        self.setup_watch_active = true;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let keep_going = weak
+                    .update_in(cx, |this, window, cx| {
+                        let stage = this.setup_stage();
+                        if this.prefs.setup_complete || stage != SetupStage::Connect {
+                            this.setup_watch_active = false;
+                            if !this.prefs.setup_complete && stage == SetupStage::Done {
+                                toast(
+                                    window,
+                                    NotificationType::Success,
+                                    tr(
+                                        "已收到第一条成功的代理请求，接入完成",
+                                        "First successful proxied request received — setup complete",
+                                    ),
+                                    cx,
+                                );
+                            }
+                            return false;
+                        }
+                        if this.connected && !this.loading {
+                            this.refresh(cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn complete_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_stage() != SetupStage::Connect {
+            return;
+        }
+        self.prefs.setup_complete = true;
+        self.page = Page::Keys;
+        if let Err(message) = self.prefs.save(&self.config.data_dir) {
+            toast(window, NotificationType::Error, message, cx);
+        } else {
+            toast(
+                window,
+                NotificationType::Success,
+                tr(
+                    "接入引导已完成，开始使用 Vaultkey 吧",
+                    "Setup complete — you're ready to use Vaultkey",
+                ),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     /// Stop the current daemon, bind the proxy to all interfaces, a remembered
     /// specific IP, or back to loopback only, then restart it and persist the
     /// choice. The admin API always stays on 127.0.0.1; only the forwarding
@@ -740,7 +955,7 @@ impl AppRoot {
                             toast(window, NotificationType::Error, message, cx);
                         }
                         this.lan_interfaces = lan::lan_interfaces();
-                        this.apply_snapshot(Ok(snapshot));
+                        this.apply_snapshot(Ok(snapshot), cx);
                         toast(
                             window,
                             NotificationType::Success,
@@ -835,7 +1050,7 @@ impl AppRoot {
                             toast(window, NotificationType::Error, message, cx);
                         }
                         this.lan_interfaces = lan::lan_interfaces();
-                        this.apply_snapshot(Ok(snapshot));
+                        this.apply_snapshot(Ok(snapshot), cx);
                         toast(
                             window,
                             NotificationType::Success,
@@ -1027,7 +1242,7 @@ impl AppRoot {
                         if let Err(message) = this.prefs.save(&this.config.data_dir) {
                             toast(window, NotificationType::Error, message, cx);
                         }
-                        this.apply_snapshot(Ok(snapshot));
+                        this.apply_snapshot(Ok(snapshot), cx);
                         toast(
                             window,
                             NotificationType::Success,
@@ -1165,7 +1380,7 @@ impl AppRoot {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_key_sort(column, cx)))
     }
 
-    fn apply_snapshot(&mut self, result: Result<Snapshot, String>) {
+    fn apply_snapshot(&mut self, result: Result<Snapshot, String>, cx: &mut Context<Self>) {
         self.loading = false;
         match result {
             Ok(snapshot) => {
@@ -1175,6 +1390,13 @@ impl AppRoot {
                 self.providers = snapshot.providers;
                 self.keys = snapshot.keys;
                 self.daily = snapshot.daily;
+                if !self.landing_initialized {
+                    self.landing_initialized = true;
+                    if self.page == Page::Setup && self.setup_complete() {
+                        self.page = Page::Keys;
+                    }
+                }
+                self.ensure_setup_watch(cx);
             }
             Err(message) => {
                 self.connected = false;
@@ -1194,7 +1416,7 @@ impl AppRoot {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update_in(cx, |this, _window, cx| {
-                this.apply_snapshot(result);
+                this.apply_snapshot(result, cx);
                 cx.notify();
             });
         })
@@ -1204,15 +1426,15 @@ impl AppRoot {
     // ----- Dialog openers --------------------------------------------------
 
     fn open_create_key_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.providers.is_empty() {
+        if !self.has_ready_upstream() {
             self.page = Page::Providers;
             cx.notify();
             toast(
                 window,
                 NotificationType::Warning,
                 tr(
-                    "请先添加一个上游服务，再创建虚拟密钥",
-                    "Add an upstream service first, then create a virtual key",
+                    "请先启用上游服务并配置至少一个允许模型，再创建虚拟密钥",
+                    "Enable an upstream and add at least one allowed model before creating a virtual key",
                 ),
                 cx,
             );
@@ -1729,36 +1951,48 @@ impl AppRoot {
         let p = palette(cx);
         let page = self.page;
 
-        let nav = SidebarGroup::new(tr("工作台", "Workspace")).child(
-            SidebarMenu::new()
-                .child(
-                    SidebarMenuItem::new(tr("密钥", "Keys"))
-                        .icon(IconName::KeyRound)
-                        .active(page == Page::Keys)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::Keys;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    SidebarMenuItem::new(tr("上游服务", "Upstreams"))
-                        .icon(IconName::Server)
-                        .active(page == Page::Providers)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::Providers;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    SidebarMenuItem::new(tr("接入与状态", "Connect & status"))
-                        .icon(IconName::PlugZap)
-                        .active(page == Page::Guide)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::Guide;
-                            cx.notify();
-                        })),
-                ),
-        );
+        let mut menu = SidebarMenu::new();
+        if !self.setup_complete() {
+            menu = menu.child(
+                SidebarMenuItem::new(tr("开始使用", "Get started"))
+                    .icon(IconName::ListChecks)
+                    .active(page == Page::Setup)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = Page::Setup;
+                        this.ensure_setup_watch(cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        menu = menu
+            .child(
+                SidebarMenuItem::new(tr("上游服务", "Upstreams"))
+                    .icon(IconName::Server)
+                    .active(page == Page::Providers)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = Page::Providers;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(tr("密钥", "Keys"))
+                    .icon(IconName::KeyRound)
+                    .active(page == Page::Keys)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = Page::Keys;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(tr("接入与状态", "Connect & status"))
+                    .icon(IconName::PlugZap)
+                    .active(page == Page::Guide)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = Page::Guide;
+                        cx.notify();
+                    })),
+            );
+        let nav = SidebarGroup::new(tr("工作台", "Workspace")).child(menu);
 
         let header = SidebarHeader::new().child(
             h_flex()
@@ -1897,6 +2131,7 @@ impl AppRoot {
             return self.render_offline(cx).into_any_element();
         }
         let page = match self.page {
+            Page::Setup => self.render_setup(cx),
             Page::Keys => self.render_keys(cx),
             Page::Providers => self.render_providers(cx),
             Page::Guide => self.render_guide(cx),
@@ -1991,11 +2226,622 @@ impl AppRoot {
             )
     }
 
+    // ----- Guided setup page -----------------------------------------------
+
+    fn render_setup(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let p = palette(cx);
+        let primary_foreground = cx.theme().primary_foreground;
+        let stage = self.setup_stage();
+        let completed = stage.completed_steps();
+        let has_providers = !self.providers.is_empty();
+        let ready_upstreams: Vec<&ProviderView> = self
+            .providers
+            .iter()
+            .filter(|provider| provider_ready(provider))
+            .collect();
+        let ready_keys: Vec<&KeyView> = self
+            .keys
+            .iter()
+            .filter(|key| key_ready(key, &self.providers))
+            .collect();
+        let successful_request_seen = self
+            .overview
+            .as_ref()
+            .is_some_and(|overview| overview.successful_requests > 0);
+
+        let subtitle = if stage == SetupStage::Done {
+            tr(
+                "接入已完成，可以继续管理密钥和上游。",
+                "Setup is complete — manage keys and upstreams as usual.",
+            )
+        } else {
+            tr(
+                "按顺序完成三步，即可用虚拟密钥调用模型。",
+                "Complete three steps in order to call models with a virtual key.",
+            )
+        };
+        let header = page_header(
+            p,
+            tr("开始使用", "Get started"),
+            subtitle,
+            h_flex().child(
+                Button::new("setup-refresh")
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .label(tr("刷新状态", "Refresh status"))
+                    .loading(self.loading)
+                    .disabled(self.loading)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            ),
+        );
+
+        let progress_hint = match stage {
+            SetupStage::Upstream => tr("下一步：添加上游服务", "Next: add an upstream"),
+            SetupStage::Key => tr("下一步：创建虚拟密钥", "Next: create a virtual key"),
+            SetupStage::Connect => tr("下一步：连接客户端", "Next: connect a client"),
+            SetupStage::Done => tr("三步都已完成", "All three steps are complete"),
+        };
+        let segments: Vec<gpui_kit::AnyElement> = (0..3)
+            .map(|index| {
+                div()
+                    .h(px(5.))
+                    .flex_1()
+                    .rounded_full()
+                    .bg(if index < completed {
+                        p.primary
+                    } else {
+                        p.border
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let progress = v_flex()
+            .gap_2()
+            .w_full()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .child(
+                        Label::new(tr_string(
+                            format!("接入进度 {completed} / 3"),
+                            format!("Setup progress {completed} / 3"),
+                        ))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Label::new(progress_hint)
+                            .text_size(px(12.))
+                            .text_color(p.muted_fg),
+                    ),
+            )
+            .child(h_flex().gap_2().w_full().children(segments));
+
+        let step1_visual = setup_step_visual(stage, 0);
+        let step1_title = if step1_visual == SetupStepVisual::Current && has_providers {
+            tr("完善上游服务", "Finish upstream setup")
+        } else {
+            tr("添加上游服务", "Add an upstream")
+        };
+        let step1_summary = if step1_visual == SetupStepVisual::Done {
+            ready_upstreams.first().map(|provider| {
+                if ready_upstreams.len() == 1 {
+                    tr_string(
+                        format!("已完成：可用上游「{}」", provider.name),
+                        format!("Done: “{}” is ready", provider.name),
+                    )
+                } else {
+                    tr_string(
+                        format!(
+                            "已完成：{} 个可用上游（如「{}」）",
+                            ready_upstreams.len(),
+                            provider.name
+                        ),
+                        format!(
+                            "Done: {} usable upstreams (such as “{}”)",
+                            ready_upstreams.len(),
+                            provider.name
+                        ),
+                    )
+                }
+            })
+        } else {
+            None
+        };
+        let step1_body = if step1_visual == SetupStepVisual::Current {
+            if self.providers.is_empty() {
+                Some(
+                    v_flex()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            Button::new("setup-add-provider")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .label(tr("添加上游服务", "Add upstream"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_provider_dialog(None, window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                Some(
+                    v_flex()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            Label::new(tr_string(
+                                format!(
+                                    "已添加 {} 个上游，但还没有可用的：请启用上游并至少配置一个允许模型。",
+                                    self.providers.len()
+                                ),
+                                format!(
+                                    "{} upstream(s) added, but none are usable yet: enable one and configure at least one allowed model.",
+                                    self.providers.len()
+                                ),
+                            ))
+                            .id("setup-upstream-not-ready")
+                            .text_size(px(12.))
+                            .text_color(p.warning),
+                        )
+                        .child(
+                            Button::new("setup-fix-provider")
+                                .primary()
+                                .icon(IconName::SquarePen)
+                                .label(tr("去完善上游服务", "Finish upstream setup"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = Page::Providers;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            }
+        } else {
+            None
+        };
+        let step1 = setup_step_card(
+            "setup-step-upstream",
+            p,
+            primary_foreground,
+            "1",
+            step1_visual,
+            step1_title,
+            tr(
+                "填写真实 API Key、Base URL 和至少一个允许模型；保存后建议测试连接。",
+                "Add the real API key, Base URL and at least one allowed model; test the connection after saving.",
+            ),
+            step1_summary,
+            step1_body,
+        );
+
+        let step2_visual = setup_step_visual(stage, 1);
+        let step2_summary = if step2_visual == SetupStepVisual::Done {
+            ready_keys
+                .iter()
+                .max_by_key(|key| key.created_at)
+                .map(|key| {
+                    if ready_keys.len() == 1 {
+                        tr_string(
+                            format!("已完成：可用密钥「{}」", key.name),
+                            format!("Done: key “{}” is ready", key.name),
+                        )
+                    } else {
+                        tr_string(
+                            format!(
+                                "已完成：{} 个可用密钥（最新「{}」）",
+                                ready_keys.len(),
+                                key.name
+                            ),
+                            format!(
+                                "Done: {} usable keys (newest: “{}”)",
+                                ready_keys.len(),
+                                key.name
+                            ),
+                        )
+                    }
+                })
+        } else {
+            None
+        };
+        let step2_body = match step2_visual {
+            SetupStepVisual::Current => Some(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .when(!self.keys.is_empty(), |element| {
+                        element.child(
+                            Label::new(tr(
+                                "当前没有可用密钥（可能已过期、预算用尽或被吊销）；请创建一个新密钥。",
+                                "There is no usable key right now (it may be expired, exhausted or revoked); create a new one.",
+                            ))
+                            .id("setup-key-none-usable")
+                            .text_size(px(12.))
+                            .text_color(p.warning),
+                        )
+                    })
+                    .child(
+                        Button::new("setup-new-key")
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label(tr("新建虚拟密钥", "New virtual key"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_create_key_dialog(window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            SetupStepVisual::Pending => Some(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Button::new("setup-new-key-locked")
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label(tr("新建虚拟密钥", "New virtual key"))
+                            .disabled(true),
+                    )
+                    .child(
+                        Label::new(tr(
+                            "完成第 1 步后可创建密钥。",
+                            "Finish step 1 to create a virtual key.",
+                        ))
+                        .id("setup-key-locked-note")
+                        .text_size(px(12.))
+                        .text_color(p.muted_fg),
+                    )
+                    .into_any_element(),
+            ),
+            SetupStepVisual::Done => None,
+        };
+        let step2 = setup_step_card(
+            "setup-step-key",
+            p,
+            primary_foreground,
+            "2",
+            step2_visual,
+            tr("创建虚拟密钥", "Create a virtual key"),
+            tr(
+                "为客户端生成一个 vk_… 密钥，选择上游和允许使用的模型；创建后会自动复制完整密钥。",
+                "Create a vk_… key for your client, choosing an upstream and allowed models; the full key is copied automatically.",
+            ),
+            step2_summary,
+            step2_body,
+        );
+
+        let step3_visual = setup_step_visual(stage, 2);
+        let step3_summary = if step3_visual == SetupStepVisual::Done {
+            if successful_request_seen {
+                let count = self
+                    .overview
+                    .as_ref()
+                    .map_or(0, |overview| overview.successful_requests);
+                Some(tr_string(
+                    format!("已收到成功代理请求（累计 {count} 次），接入完成"),
+                    format!("Successful proxy requests received ({count} total) — setup complete"),
+                ))
+            } else {
+                Some(tr("已确认接入完成", "Setup confirmed").to_string())
+            }
+        } else {
+            None
+        };
+        let step3_body = match step3_visual {
+            SetupStepVisual::Current => self.ready_key().map(|key| {
+                let base_url = self.advertised_client_base();
+                let copy_base_url = base_url.clone();
+                let key_id = key.id.clone();
+                let key_name_for_copy = key.name.clone();
+                let key_name_for_label = key.name.clone();
+                v_flex()
+                    .gap_3()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .w_full()
+                            .child(
+                                Label::new(tr("客户端 Base URL", "Client Base URL"))
+                                    .id("setup-base-url-label")
+                                    .text_size(px(11.))
+                                    .text_color(p.muted_fg),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .px(px(12.))
+                                            .py(px(9.))
+                                            .rounded_md()
+                                            .bg(p.muted)
+                                            .child(
+                                                Label::new(base_url)
+                                                    .id("setup-base-url-value")
+                                                    .text_size(px(13.))
+                                                    .font_family("Consolas"),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("setup-copy-base-url")
+                                            .primary()
+                                            .small()
+                                            .icon(IconName::Copy)
+                                            .label(tr("复制 Base URL", "Copy Base URL"))
+                                            .on_click(cx.listener(move |_this, _, window, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_base_url.clone(),
+                                                ));
+                                                toast(
+                                                    window,
+                                                    NotificationType::Success,
+                                                    tr(
+                                                        "Base URL 已复制到剪贴板",
+                                                        "Base URL copied to clipboard",
+                                                    ),
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .w_full()
+                            .child(
+                                Button::new("setup-copy-key")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::KeyRound)
+                                    .label(tr("复制虚拟密钥", "Copy virtual key"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_key_async(
+                                            key_id.clone(),
+                                            key_name_for_copy.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Label::new(tr_string(
+                                    format!("将复制可用密钥「{key_name_for_label}」"),
+                                    format!("Copies the usable key “{key_name_for_label}”"),
+                                ))
+                                .id("setup-copy-key-note")
+                                .text_size(px(11.))
+                                .text_color(p.muted_fg),
+                            ),
+                    )
+                    .child(
+                        Label::new(tr(
+                            "在客户端中填入 Base URL 和虚拟密钥，发送任意一条消息。收到第一条成功的代理请求后会自动标记完成；如果上游报错会停留在这一步，方便先排查。也可以手动标记。",
+                            "Fill the Base URL and virtual key into your client and send any message. The first successful proxied response completes this step automatically; upstream errors keep you here so you can troubleshoot first. You can also mark it manually.",
+                        ))
+                        .id("setup-connect-note")
+                        .text_size(px(12.))
+                        .text_color(p.muted_fg),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .w_full()
+                            .child(
+                                Button::new("setup-view-guide")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::PlugZap)
+                                    .label(tr("查看调用示例", "View request example"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.page = Page::Guide;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("setup-mark-done")
+                                    .ghost()
+                                    .small()
+                                    .label(tr("我已完成接入", "I've connected a client"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.complete_setup(window, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }),
+            SetupStepVisual::Pending => Some(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                Button::new("setup-copy-base-url-locked")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .label(tr("复制 Base URL", "Copy Base URL"))
+                                    .disabled(true),
+                            )
+                            .child(
+                                Button::new("setup-copy-key-locked")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::KeyRound)
+                                    .label(tr("复制虚拟密钥", "Copy virtual key"))
+                                    .disabled(true),
+                            ),
+                    )
+                    .child(
+                        Label::new(tr(
+                            "先完成第 2 步，创建可用密钥后即可复制接入信息。",
+                            "Finish step 2 to create a usable key before copying connection details.",
+                        ))
+                        .id("setup-connect-locked-note")
+                        .text_size(px(12.))
+                        .text_color(p.muted_fg),
+                    )
+                    .into_any_element(),
+            ),
+            SetupStepVisual::Done => None,
+        };
+        let step3 = setup_step_card(
+            "setup-step-connect",
+            p,
+            primary_foreground,
+            "3",
+            step3_visual,
+            tr("连接客户端", "Connect a client"),
+            tr(
+                "复制 Base URL 和虚拟密钥，填入客户端后发送任意一条消息。",
+                "Copy the Base URL and virtual key into your client, then send any message.",
+            ),
+            step3_summary,
+            step3_body,
+        );
+
+        let completion = (stage == SetupStage::Done).then(|| {
+            h_flex()
+                .id("setup-complete")
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(p.success.opacity(0.35))
+                .bg(p.success.opacity(0.06))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(icon_tile(p, IconName::CircleCheck, p.success, 36.))
+                        .child(
+                            v_flex()
+                                .gap(px(2.))
+                                .child(
+                                    Label::new(tr("接入完成", "Setup complete"))
+                                        .id("setup-complete-title")
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    Label::new(tr(
+                                        "现在可以用虚拟密钥调用模型了。",
+                                        "You can now call models with Vaultkey virtual keys.",
+                                    ))
+                                    .id("setup-complete-note")
+                                    .text_size(px(12.))
+                                    .text_color(p.muted_fg),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("setup-open-guide")
+                                .outline()
+                                .small()
+                                .label(tr("查看接入信息", "View connection info"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = Page::Guide;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("setup-enter-keys")
+                                .primary()
+                                .small()
+                                .icon(IconName::ArrowRight)
+                                .label(tr("进入密钥页", "Go to Keys"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = Page::Keys;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        v_flex()
+            .w_full()
+            .px(px(28.))
+            .py(px(24.))
+            .gap_4()
+            .child(header)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(960.))
+                    .gap_4()
+                    .child(progress)
+                    .children([step1, step2, step3])
+                    .when_some(completion, |element, card| element.child(card))
+                    .child(
+                        Label::new(tr(
+                            "完成后引导会自动收起，下次启动直接进入密钥页；需要时可从「接入与状态」右上角重新打开。",
+                            "After completion this guide collapses and the next launch opens Keys directly; reopen it from the top-right of Connect & status when needed.",
+                        ))
+                        .text_size(px(11.))
+                        .text_color(p.muted_fg),
+                    ),
+            )
+            .into_any_element()
+    }
+
     // ----- Keys page -------------------------------------------------------
 
     fn render_keys(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let p = palette(cx);
         let overview = self.overview.clone();
+        let upstream_ready = self.has_ready_upstream();
+        let has_providers = !self.providers.is_empty();
+        let primary_action = if upstream_ready {
+            Button::new("keys-new")
+                .primary()
+                .icon(IconName::Plus)
+                .label(tr("新建密钥", "New key"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_create_key_dialog(window, cx)),
+                )
+        } else if has_providers {
+            Button::new("keys-fix-upstream")
+                .primary()
+                .icon(IconName::Server)
+                .label(tr("完善上游服务", "Finish upstream setup"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.page = Page::Providers;
+                    cx.notify();
+                }))
+        } else {
+            Button::new("keys-add-upstream")
+                .primary()
+                .icon(IconName::Plus)
+                .label(tr("添加上游服务", "Add upstream"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_provider_dialog(None, window, cx)),
+                )
+        };
         let header = page_header(
             p,
             tr("虚拟密钥", "Virtual keys"),
@@ -2014,15 +2860,7 @@ impl AppRoot {
                         .disabled(self.loading)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
-                .child(
-                    Button::new("keys-new")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label(tr("新建密钥", "New key"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_create_key_dialog(window, cx)
-                        })),
-                ),
+                .child(primary_action),
         );
 
         let recent_card: Option<gpui_kit::AnyElement> = self.recent_secret.as_ref().map(|recent| {
@@ -2312,6 +3150,60 @@ impl AppRoot {
                 format!("Showing {visible_key_count} of {total_key_count}"),
             )
         };
+        let empty_icon = if upstream_ready {
+            IconName::KeyRound
+        } else {
+            IconName::Server
+        };
+        let empty_title = if upstream_ready {
+            tr("还没有虚拟密钥", "No virtual keys yet")
+        } else if has_providers {
+            tr("还没有可用的上游服务", "No usable upstream yet")
+        } else {
+            tr("先添加上游服务", "Add an upstream first")
+        };
+        let empty_description = if upstream_ready {
+            tr(
+                "创建一个虚拟 key，用它替代上游 API key 发起请求；随时可以再复制。",
+                "Create a virtual key to use in place of an upstream API key; you can copy it again at any time.",
+            )
+        } else if has_providers {
+            tr(
+                "已添加的上游还没有启用或没有允许模型。启用上游并至少配置一个允许模型后，就可以创建虚拟密钥。",
+                "The added upstream is disabled or has no allowed models. Enable it and add at least one allowed model before creating a virtual key.",
+            )
+        } else {
+            tr(
+                "虚拟密钥需要绑定一个上游。先填写真实 API key 并配置允许模型，再回来创建密钥。",
+                "A virtual key must belong to an upstream. Add its real API key and allowed models first, then come back to create a key.",
+            )
+        };
+        let empty_action = if upstream_ready {
+            Button::new("empty-new-key")
+                .primary()
+                .icon(IconName::Plus)
+                .label(tr("新建密钥", "New key"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_create_key_dialog(window, cx)),
+                )
+        } else if has_providers {
+            Button::new("empty-fix-upstream")
+                .primary()
+                .icon(IconName::Server)
+                .label(tr("去完善上游服务", "Finish upstream setup"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.page = Page::Providers;
+                    cx.notify();
+                }))
+        } else {
+            Button::new("empty-add-upstream")
+                .primary()
+                .icon(IconName::Plus)
+                .label(tr("添加上游服务", "Add upstream"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_provider_dialog(None, window, cx)),
+                )
+        };
         let keys_body: gpui_kit::AnyElement = if self.keys.is_empty() {
             div()
                 .rounded_lg()
@@ -2327,33 +3219,17 @@ impl AppRoot {
                                 .media(
                                     EmptyMedia::new()
                                         .with_variant(EmptyMediaVariant::Icon)
-                                        .child(Icon::new(IconName::KeyRound)),
+                                        .child(Icon::new(empty_icon)),
                                 )
-                                .title(EmptyTitle::new().child(tr(
-                                    "还没有虚拟密钥",
-                                    "No virtual keys yet",
-                                )))
-                                .description(EmptyDescription::new().child(
-                                    tr(
-                                        "创建一个虚拟 key，用它替代上游 API key 发起请求；随时可以再复制。",
-                                        "Create a virtual key to use in place of an upstream API key; you can copy it again at any time.",
-                                    ),
-                                )),
+                                .title(EmptyTitle::new().child(empty_title))
+                                .description(EmptyDescription::new().child(empty_description)),
                         )
                         .content(
                             EmptyContent::new()
                                 .flex_row()
                                 .justify_center()
                                 .gap_2()
-                                .child(
-                                    Button::new("empty-new-key")
-                                        .primary()
-                                        .icon(IconName::Plus)
-                                        .label(tr("新建密钥", "New key"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_create_key_dialog(window, cx)
-                                        })),
-                                ),
+                                .child(empty_action),
                         ),
                 )
                 .into_any_element()
@@ -2838,6 +3714,53 @@ impl AppRoot {
                 |element, message: String| element.child(inline_error(p, message)),
             )
             .when_some(recent_card, |element, card| element.child(card))
+            .when(self.setup_stage() == SetupStage::Connect, |element| {
+                element.child(
+                    h_flex()
+                        .id("keys-setup-next")
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(p.primary.opacity(0.35))
+                        .bg(p.primary.opacity(0.06))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(
+                                    Icon::new(IconName::ArrowRight)
+                                        .size(px(16.))
+                                        .text_color(p.primary),
+                                )
+                                .child(
+                                    Label::new(tr(
+                                        "密钥已准备好。下一步：复制 Base URL，把虚拟密钥接入客户端。",
+                                        "Your key is ready. Next: copy the Base URL and connect a client with the virtual key.",
+                                    ))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM),
+                                ),
+                        )
+                        .child(
+                            Button::new("keys-continue-setup")
+                                .primary()
+                                .small()
+                                .icon(IconName::ArrowRight)
+                                .label(tr("继续接入引导", "Continue setup"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = Page::Setup;
+                                    this.ensure_setup_watch(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .child(insights)
             .child(keys_body)
             .child(
@@ -3273,6 +4196,51 @@ impl AppRoot {
                 self.error.clone().filter(|_| !self.connected),
                 |element, message: String| element.child(inline_error(p, message)),
             )
+            .when(self.has_ready_upstream() && !self.has_ready_key(), |element| {
+                element.child(
+                    h_flex()
+                        .id("providers-next-step")
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(p.primary.opacity(0.35))
+                        .bg(p.primary.opacity(0.06))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(
+                                    Icon::new(IconName::CircleCheck)
+                                        .size(px(16.))
+                                        .text_color(p.success),
+                                )
+                                .child(
+                                    Label::new(tr(
+                                        "上游已准备好。下一步：创建虚拟密钥并连接客户端。",
+                                        "The upstream is ready. Next: create a virtual key and connect a client.",
+                                    ))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM),
+                                ),
+                        )
+                        .child(
+                            Button::new("providers-next-step-key")
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label(tr("新建虚拟密钥", "New virtual key"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_create_key_dialog(window, cx)
+                                })),
+                        ),
+                )
+            })
             .when_some(test_panel, |element, panel| element.child(panel))
             .child(providers_body)
             .child(
@@ -3293,24 +4261,7 @@ impl AppRoot {
         let overview = self.overview.clone();
         let lan_enabled = self.lan_enabled();
         let local_proxy_base = format!("{}/v1", self.config.proxy_url());
-        let fallback_lan_ip = self
-            .lan_interfaces
-            .iter()
-            .map(|interface| interface.ip)
-            .find(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private()))
-            .or_else(|| self.lan_interfaces.first().map(|interface| interface.ip));
-        let lan_base = if lan_enabled {
-            if self.config.proxy_bind.is_unspecified() {
-                lan::detect_lan_ipv4()
-                    .map(IpAddr::V4)
-                    .or(fallback_lan_ip)
-                    .map(|ip| format!("http://{ip}:{}/v1", self.config.proxy_port))
-            } else {
-                Some(format!("{}/v1", self.config.proxy_listen_url()))
-            }
-        } else {
-            None
-        };
+        let lan_base = self.advertised_lan_base();
         let proxy_base = lan_base.clone().unwrap_or_else(|| local_proxy_base.clone());
         let active_model_lists: Vec<(String, String, Vec<String>)> = self
             .keys
@@ -3362,16 +4313,33 @@ impl AppRoot {
             h_flex()
                 .gap_2()
                 .items_center()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded_full()
-                .bg(p.success.opacity(0.12))
-                .child(div().size(px(7.)).rounded_full().bg(p.success))
                 .child(
-                    Label::new(tr("后台代理运行中", "Proxy running"))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.success),
+                    Button::new("guide-view-setup")
+                        .small()
+                        .ghost()
+                        .icon(IconName::ListChecks)
+                        .label(tr("查看接入引导", "View setup guide"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::Setup;
+                            this.ensure_setup_watch(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded_full()
+                        .bg(p.success.opacity(0.12))
+                        .child(div().size(px(7.)).rounded_full().bg(p.success))
+                        .child(
+                            Label::new(tr("后台代理运行中", "Proxy running"))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.success),
+                        ),
                 ),
         );
 
@@ -4081,14 +5049,140 @@ fn bind_option_row(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn setup_step_card(
+    id: &str,
+    p: Palette,
+    primary_foreground: Hsla,
+    number: &'static str,
+    visual: SetupStepVisual,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    summary: Option<String>,
+    body: Option<gpui_kit::AnyElement>,
+) -> gpui_kit::AnyElement {
+    let title = title.into();
+    let description = description.into();
+    let badge = match visual {
+        SetupStepVisual::Done => h_flex()
+            .size(px(28.))
+            .flex_none()
+            .justify_center()
+            .items_center()
+            .rounded_full()
+            .bg(p.success.opacity(0.14))
+            .child(
+                Icon::new(IconName::Check)
+                    .size(px(15.))
+                    .text_color(p.success),
+            )
+            .into_any_element(),
+        SetupStepVisual::Current => h_flex()
+            .size(px(28.))
+            .flex_none()
+            .justify_center()
+            .items_center()
+            .rounded_full()
+            .bg(p.primary)
+            .child(
+                Label::new(number)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(primary_foreground),
+            )
+            .into_any_element(),
+        SetupStepVisual::Pending => h_flex()
+            .size(px(28.))
+            .flex_none()
+            .justify_center()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(p.border)
+            .child(Label::new(number).text_size(px(12.)).text_color(p.muted_fg))
+            .into_any_element(),
+    };
+    let mut content = v_flex()
+        .gap_1()
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(
+                    Label::new(title)
+                        .id(format!("{id}-title"))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if visual == SetupStepVisual::Pending {
+                            p.muted_fg
+                        } else {
+                            p.foreground
+                        }),
+                )
+                .when(visual == SetupStepVisual::Current, |element| {
+                    element.child(tag(p, tr("当前步骤", "Current step"), p.primary))
+                })
+                .when(visual == SetupStepVisual::Done, |element| {
+                    element.child(tag(p, tr("已完成", "Done"), p.success))
+                }),
+        )
+        .child(
+            Label::new(description)
+                .id(format!("{id}-description"))
+                .text_size(px(12.))
+                .text_color(p.muted_fg),
+        );
+    if let Some(summary) = summary {
+        content = content.child(
+            Label::new(summary)
+                .id(format!("{id}-summary"))
+                .text_size(px(12.))
+                .text_color(p.success),
+        );
+    }
+    if let Some(body) = body {
+        content = content.child(div().mt_2().w_full().child(body));
+    }
+    v_flex()
+        .id(id.to_string())
+        .gap_3()
+        .w_full()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(if visual == SetupStepVisual::Current {
+            p.primary.opacity(0.4)
+        } else {
+            p.border
+        })
+        .bg(if visual == SetupStepVisual::Current {
+            p.primary.opacity(0.04)
+        } else {
+            p.background
+        })
+        .child(
+            h_flex()
+                .gap_3()
+                .items_start()
+                .w_full()
+                .child(badge)
+                .child(content),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
     use super::{
-        KeySortColumn, KeyStatusFilter, SortDirection, compare_keys, lan, resolve_lan_bind,
+        KeySortColumn, KeyStatusFilter, SetupStage, SetupStepVisual, SortDirection, compare_keys,
+        lan, resolve_lan_bind, setup_stage, setup_step_visual,
     };
-    use vaultkey::models::{KeyView, UsageTotals};
+    use vaultkey::models::{KeyView, ProviderView, UsageTotals};
 
     #[test]
     fn key_status_filter_hides_only_revoked_by_default() {
@@ -4137,6 +5231,122 @@ mod tests {
             resolve_lan_bind(true, Some(stale), &interfaces),
             (all, None),
             "an address that disappeared falls back to all adapters and clears the stale choice"
+        );
+    }
+
+    fn test_provider(id: &str, enabled: bool, allowed_models: &[&str]) -> ProviderView {
+        ProviderView {
+            id: id.to_string(),
+            name: id.to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            allowed_models: allowed_models
+                .iter()
+                .map(|model| model.to_string())
+                .collect(),
+            extra_headers: Default::default(),
+            enabled,
+            key_hint: "…test".to_string(),
+            inject_stream_usage: true,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn setup_stage_advances_with_usable_upstream_key_and_request() {
+        let ready = test_provider("p1", true, &["mock-model"]);
+        let key = test_key("k1", "p1", "active", None, 0, 1);
+
+        assert_eq!(
+            setup_stage(
+                &[test_provider("p1", false, &["mock-model"])],
+                &[],
+                0,
+                false
+            ),
+            SetupStage::Upstream,
+            "disabled upstreams do not satisfy the first step"
+        );
+        assert_eq!(
+            setup_stage(&[test_provider("p1", true, &[])], &[], 0, false),
+            SetupStage::Upstream,
+            "an upstream without allowed models is not usable"
+        );
+        assert_eq!(
+            setup_stage(std::slice::from_ref(&ready), &[], 0, false),
+            SetupStage::Key
+        );
+        let mut disjoint_key = key.clone();
+        disjoint_key.allowed_models = vec!["other-model".to_string()];
+        assert_eq!(
+            setup_stage(std::slice::from_ref(&ready), &[disjoint_key], 0, false),
+            SetupStage::Key,
+            "a key with no model in common with its upstream is not usable"
+        );
+        assert_eq!(
+            setup_stage(
+                std::slice::from_ref(&ready),
+                std::slice::from_ref(&key),
+                0,
+                false
+            ),
+            SetupStage::Connect
+        );
+        assert_eq!(
+            setup_stage(
+                std::slice::from_ref(&ready),
+                std::slice::from_ref(&key),
+                1,
+                false
+            ),
+            SetupStage::Done,
+            "the first successful proxied request completes the guide"
+        );
+        assert_eq!(
+            setup_stage(
+                std::slice::from_ref(&ready),
+                std::slice::from_ref(&key),
+                0,
+                true
+            ),
+            SetupStage::Done,
+            "manual confirmation completes the guide before any request"
+        );
+        let disabled = test_provider("p1", false, &["mock-model"]);
+        assert_eq!(
+            setup_stage(&[disabled], &[key], 1, true),
+            SetupStage::Upstream,
+            "losing the last usable upstream brings the prerequisite back"
+        );
+    }
+
+    #[test]
+    fn setup_step_visuals_show_done_current_and_pending() {
+        assert_eq!(
+            setup_step_visual(SetupStage::Upstream, 0),
+            SetupStepVisual::Current
+        );
+        assert_eq!(
+            setup_step_visual(SetupStage::Upstream, 1),
+            SetupStepVisual::Pending
+        );
+        assert_eq!(setup_step_visual(SetupStage::Key, 0), SetupStepVisual::Done);
+        assert_eq!(
+            setup_step_visual(SetupStage::Key, 1),
+            SetupStepVisual::Current
+        );
+        assert_eq!(
+            setup_step_visual(SetupStage::Connect, 1),
+            SetupStepVisual::Done
+        );
+        assert_eq!(
+            setup_step_visual(SetupStage::Connect, 2),
+            SetupStepVisual::Current
+        );
+        assert_eq!(
+            setup_step_visual(SetupStage::Done, 2),
+            SetupStepVisual::Done
         );
     }
 

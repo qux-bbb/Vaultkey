@@ -1359,6 +1359,8 @@ async fn proxy_end_to_end_with_mock_upstream() {
     assert_eq!(overview.provider_count, 1);
     assert_eq!(overview.key_count, 3);
     assert!(overview.total_requests >= 5);
+    assert!(overview.successful_requests >= 1);
+    assert!(overview.successful_requests <= overview.total_requests);
     assert!(overview.total_tokens >= 39 + 30);
     assert!(overview.key_protection == "windows-dpapi" || overview.key_protection == "file-0600");
 

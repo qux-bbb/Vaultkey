@@ -468,8 +468,8 @@ impl KeyForm {
                                 format!("Virtual key created · {key_name}"),
                             ),
                             tr(
-                                "完整密钥已复制到剪贴板。关闭后仍可在「密钥」页随时再次复制。",
-                                "The full key has been copied to your clipboard. After closing, you can copy it again from the Keys page.",
+                                "完整密钥已复制到剪贴板。下一步：复制 Base URL，把 Base URL 和虚拟密钥填入客户端；关闭后仍可在「密钥」页再次复制密钥。",
+                                "The full key has been copied to your clipboard. Next: copy the Base URL and enter both into your client; after closing, you can copy the key again from the Keys page.",
                             )
                             .to_string(),
                         );
