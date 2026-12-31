@@ -7,16 +7,17 @@ use chrono::{Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, h_flex, v_flex};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputContentType, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::NotificationType;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{ClipboardItem, Entity, FontWeight, Window, div, px};
+use gpui_kit::{App, ClipboardItem, Entity, FontWeight, Window, div, px};
 
 use serde_json::Value;
 use vaultkey::config::AppConfig;
@@ -69,17 +70,19 @@ fn hint(p: Palette, text: impl Into<String>) -> impl IntoElement {
         .text_color(p.muted_fg)
 }
 
-fn parse_model_list(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in
-        raw.split(|c: char| c == '\n' || c == '\r' || c == ',' || c == ';' || c.is_whitespace())
-    {
-        let model = item.trim();
-        if !model.is_empty() && !out.iter().any(|existing| existing == model) {
-            out.push(model.to_string());
-        }
+fn normalize_custom_model(raw: &str) -> Result<String, String> {
+    let model = raw.trim();
+    if model.is_empty() {
+        return Err(tr("请填写模型 ID", "Enter a model ID").into());
     }
-    out
+    if model.chars().count() > 200 || model.chars().any(|c| c.is_whitespace() || c == '\0') {
+        return Err(tr(
+            "模型 ID 不能包含空白字符，且最多 200 个字符",
+            "A model ID cannot contain whitespace and must be at most 200 characters",
+        )
+        .into());
+    }
+    Ok(model.to_string())
 }
 
 fn parse_extra_headers(raw: &str) -> Result<BTreeMap<String, String>, String> {
@@ -1396,11 +1399,11 @@ pub(super) struct ProviderForm {
     kind: String,
     base_url: Entity<InputState>,
     api_key: Entity<InputState>,
-    allowed_models: Entity<TextareaState>,
+    allowed_models: Vec<String>,
     extra_headers: Entity<InputState>,
     enabled: bool,
     inject_stream_usage: bool,
-    fetched_models: Vec<String>,
+    show_advanced: bool,
     fetching_models: bool,
     error: Option<String>,
     submitting: bool,
@@ -1428,9 +1431,9 @@ impl ProviderForm {
             .as_ref()
             .map(|p| p.base_url.clone())
             .unwrap_or_else(|| default_base(&kind).to_string());
-        let allowed_model_value = existing
+        let allowed_models = existing
             .as_ref()
-            .map(|p| p.allowed_models.join("\n"))
+            .map(|p| p.allowed_models.clone())
             .unwrap_or_default();
         let headers_value = existing
             .as_ref()
@@ -1442,6 +1445,9 @@ impl ProviderForm {
             .as_ref()
             .map(|p| p.inject_stream_usage)
             .unwrap_or(true);
+        let show_advanced = existing
+            .as_ref()
+            .is_some_and(|p| !p.extra_headers.is_empty() || !p.enabled || !p.inject_stream_usage);
 
         let name = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1468,15 +1474,6 @@ impl ProviderForm {
                     )
                 })
         });
-        let allowed_models = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 5)
-                .placeholder(tr(
-                    "从上游获取模型后勾选，或手动输入模型 ID（每行一个）；留空 = 该上游不允许使用任何模型",
-                    "Fetch models from upstream and tick them, or type model IDs manually (one per line); empty = no models allowed",
-                ))
-                .default_value(allowed_model_value)
-        });
         let extra_headers = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(headers_placeholder(&kind))
@@ -1495,7 +1492,7 @@ impl ProviderForm {
             extra_headers,
             enabled,
             inject_stream_usage,
-            fetched_models: Vec::new(),
+            show_advanced,
             fetching_models: false,
             error: None,
             submitting: false,
@@ -1521,7 +1518,6 @@ impl ProviderForm {
                     .update(cx, |state, cx| state.set_value(headers, window, cx));
             }
         }
-        self.fetched_models.clear();
         self.kind = kind.to_string();
         self.error = None;
         cx.notify();
@@ -1572,7 +1568,7 @@ impl ProviderForm {
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
-            let _ = weak.update_in(cx, |this, _window, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.fetching_models = false;
                 match result {
                     Ok(response) if response.models.is_empty() => {
@@ -1585,8 +1581,23 @@ impl ProviderForm {
                         );
                     }
                     Ok(response) => {
-                        this.fetched_models = response.models;
+                        let mut available = response.models;
+                        for model in &this.allowed_models {
+                            if !available.contains(model) {
+                                available.push(model.clone());
+                            }
+                        }
+                        available.sort();
+                        available.dedup();
+                        let selected: Vec<String> = this
+                            .allowed_models
+                            .iter()
+                            .filter(|model| available.contains(model))
+                            .cloned()
+                            .collect();
                         this.error = None;
+                        let provider_form = cx.entity();
+                        open_model_picker(window, cx, provider_form, available, selected);
                     }
                     Err(message) => this.error = Some(message),
                 }
@@ -1596,6 +1607,25 @@ impl ProviderForm {
         .detach();
     }
 
+    fn set_allowed_models(&mut self, mut models: Vec<String>, cx: &mut Context<Self>) {
+        models.sort();
+        models.dedup();
+        self.allowed_models = models;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn open_add_model_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider_form = cx.entity();
+        let form = cx.new(|cx| AddModelForm::new(window, cx, provider_form));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(tr("添加模型", "Add model"))
+                .w(px(440.))
+                .child(form.clone())
+        });
+    }
+
     fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
@@ -1603,7 +1633,7 @@ impl ProviderForm {
         let name = self.name.read(cx).value().trim().to_string();
         let base_url = self.base_url.read(cx).value().trim().to_string();
         let api_key = self.api_key.read(cx).value().trim().to_string();
-        let allowed_models_text = self.allowed_models.read(cx).value().trim().to_string();
+        let allowed_models = self.allowed_models.clone();
         let extra_raw = self.extra_headers.read(cx).value().trim().to_string();
         let kind = self.kind.clone();
 
@@ -1622,7 +1652,6 @@ impl ProviderForm {
             cx.notify();
             return;
         }
-        let allowed_models = parse_model_list(&allowed_models_text);
         let extra_headers = match parse_extra_headers(&extra_raw) {
             Ok(headers) => headers,
             Err(message) => {
@@ -1731,110 +1760,44 @@ impl Render for ProviderForm {
         let api_key_input = Input::new(&self.api_key)
             .mask_toggle()
             .content_type(InputContentType::Password);
-        let allowed_now = parse_model_list(self.allowed_models.read(cx).value().as_ref());
-        let fetched_models_picker = if self.fetched_models.is_empty() {
-            None
-        } else {
-            let checks: Vec<_> = self
-                .fetched_models
-                .iter()
-                .map(|model| {
-                    let model = model.clone();
-                    let for_change = model.clone();
-                    Checkbox::new(format!("provider-fetched-model-{model}"))
-                        .small()
-                        .checked(allowed_now.contains(&model))
-                        .label(model)
-                        .on_change(cx.listener(move |this, checked, window, cx| {
-                            let mut models =
-                                parse_model_list(this.allowed_models.read(cx).value().as_ref());
-                            if *checked {
-                                if !models.contains(&for_change) {
-                                    models.push(for_change.clone());
-                                }
-                            } else {
-                                models.retain(|item| item != &for_change);
-                            }
-                            models.sort();
-                            this.allowed_models.update(cx, |state, cx| {
-                                state.set_value(models.join("\n"), window, cx)
-                            });
-                            this.error = None;
-                            cx.notify();
-                        }))
-                })
-                .collect();
-            Some(
-                v_flex()
-                    .gap_2()
+        let model_rows: Vec<gpui_kit::AnyElement> = self
+            .allowed_models
+            .iter()
+            .map(|model| {
+                let remove_model = model.clone();
+                h_flex()
+                    .id(format!("provider-model-row-{model}"))
                     .w_full()
-                    .p_3()
+                    .gap_2()
+                    .items_center()
+                    .px(px(12.))
+                    .py(px(9.))
                     .rounded_md()
                     .border_1()
                     .border_color(p.border)
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Label::new(tr_string(
-                                    format!(
-                                        "从上游获取到 {} 个模型，勾选加入允许列表",
-                                        self.fetched_models.len()
-                                    ),
-                                    format!(
-                                        "Fetched {} models from upstream; tick to allow",
-                                        self.fetched_models.len()
-                                    ),
-                                ))
-                                .text_size(px(11.))
-                                .text_color(p.muted_fg),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(
-                                        Button::new("provider-fetched-all")
-                                            .xsmall()
-                                            .ghost()
-                                            .label(tr("全选", "All"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let mut models = parse_model_list(
-                                                    this.allowed_models.read(cx).value().as_ref(),
-                                                );
-                                                for model in &this.fetched_models {
-                                                    if !models.contains(model) {
-                                                        models.push(model.clone());
-                                                    }
-                                                }
-                                                models.sort();
-                                                this.allowed_models.update(cx, |state, cx| {
-                                                    state.set_value(models.join("\n"), window, cx)
-                                                });
-                                                this.error = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("provider-fetched-clear")
-                                            .xsmall()
-                                            .ghost()
-                                            .label(tr("清空", "Clear"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.allowed_models.update(cx, |state, cx| {
-                                                    state.set_value("", window, cx)
-                                                });
-                                                this.error = None;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
+                        Label::new(model.clone())
+                            .id(format!("provider-model-name-{model}"))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM),
                     )
-                    .child(h_flex().gap_3().items_center().flex_wrap().children(checks))
-                    .into_any_element(),
-            )
-        };
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(format!("provider-remove-model-{model}"))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .accessibility_label(tr("移除模型", "Remove model"))
+                            .tooltip(tr("移除模型", "Remove model"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.allowed_models.retain(|item| item != &remove_model);
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
 
         v_flex()
             .gap_4()
@@ -1879,9 +1842,34 @@ impl Render for ProviderForm {
                             .items_center()
                             .gap_2()
                             .child(
-                                Label::new(tr("允许模型", "Allowed models"))
-                                    .text_size(px(12.))
-                                    .text_color(p.muted_fg),
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Label::new(tr("模型", "Models"))
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Label::new(if self.allowed_models.is_empty() {
+                                            tr(
+                                                "未选择（不可转发）",
+                                                "None selected (forwarding disabled)",
+                                            )
+                                            .to_string()
+                                        } else {
+                                            tr_string(
+                                                format!("已选择 {} 个", self.allowed_models.len()),
+                                                format!("{} selected", self.allowed_models.len()),
+                                            )
+                                        })
+                                        .text_size(px(11.))
+                                        .text_color(if self.allowed_models.is_empty() {
+                                            p.warning
+                                        } else {
+                                            p.muted_fg
+                                        }),
+                                    ),
                             )
                             .child(
                                 Button::new("provider-fetch-models")
@@ -1891,76 +1879,122 @@ impl Render for ProviderForm {
                                     .label(if self.fetching_models {
                                         tr("获取中…", "Fetching…")
                                     } else {
-                                        tr("从上游获取模型", "Fetch from upstream")
+                                        tr("获取可用模型", "Fetch available models")
                                     })
                                     .loading(self.fetching_models)
                                     .disabled(self.fetching_models || self.submitting)
                                     .tooltip(tr(
-                                        "请求当前 Base URL 的 /models；API key 留空时使用已保存的 key",
-                                        "Request /models at the current Base URL; uses the stored key when empty",
+                                        "请求当前 Base URL 的 /models 并打开模型选择；API key 留空时使用已保存的 key",
+                                        "Request /models at the current Base URL and open model selection; uses the stored key when empty",
                                     ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.fetch_models_now(cx)
+                                    .on_click(cx.listener(|this, _, _, cx| this.fetch_models_now(cx))),
+                            ),
+                    )
+                    .when(self.allowed_models.is_empty(), |element| {
+                        element.child(
+                            Label::new(tr(
+                                "尚未添加模型；点「获取可用模型」从上游 /models 拉取，或点「添加模型」手动填写。留空会禁止该上游转发。",
+                                "No models yet. Fetch available models to load /models from the upstream, or add a model manually. An empty list disables forwarding.",
+                            ))
+                            .text_size(px(11.))
+                            .text_color(p.warning),
+                        )
+                    })
+                    .when(!model_rows.is_empty(), |element| {
+                        element.child(v_flex().gap_2().w_full().children(model_rows))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("provider-add-model")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::Plus)
+                                    .label(tr("添加模型", "Add model"))
+                                    .disabled(self.fetching_models || self.submitting)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_add_model_dialog(window, cx)
                                     })),
                             ),
                     )
-                    .child(Textarea::new(&self.allowed_models).w_full())
                     .child(hint(
                         p,
                         tr(
-                            "每行一个模型 ID（也支持逗号 / 空格分隔）；留空 = 该上游不允许使用任何模型。",
-                            "One model ID per line (commas / spaces also work); empty = this upstream allows no models.",
-                        ),
-                    ))
-                    .when_some(fetched_models_picker, |element, picker| {
-                        element.child(picker)
-                    })
-                    .child(hint(
-                        p,
-                        tr(
-                            "下游请求的 model 必须同时出现在这里和对应虚拟密钥的允许模型中。",
-                            "A request's model must appear both here and in the virtual key's allowed models.",
+                            "勾选的模型即为该上游允许使用的模型；下游请求的 model 必须同时出现在这里和对应虚拟密钥的允许模型中。",
+                            "Checked models become this upstream's allowed list; a request's model must appear both here and in the virtual key's allowed models.",
                         ),
                     )),
             )
-            .child(labeled(
-                p,
-                tr("附加请求头", "Extra headers"),
-                Input::new(&self.extra_headers),
-            ))
+            .child(div().h(px(1.)).w_full().bg(p.border))
             .child(
-                h_flex()
-                    .gap_6()
-                    .items_center()
-                    .child(
-                        Switch::new("provider-enabled")
-                            .checked(self.enabled)
-                            .label(tr("启用该上游", "Enable this upstream"))
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.enabled = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Switch::new("provider-stream-usage")
-                            .checked(self.inject_stream_usage)
-                            .label(tr(
-                                "流式自动请求 usage",
-                                "Request stream usage automatically",
-                            ))
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.inject_stream_usage = *checked;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(hint(
-                p,
-                tr(
-                    "流式自动请求 usage 会在 stream=true 的请求中注入 stream_options.include_usage=true；若上游拒绝该字段，可关闭它，缺失的用量会被单独标记。",
-                    "Automatic stream usage adds stream_options.include_usage=true to stream=true requests. If the upstream rejects that field, turn this off; missing usage is reported separately.",
+                h_flex().w_full().child(
+                    Button::new("provider-advanced-toggle")
+                        .ghost()
+                        .small()
+                        .child(
+                            Label::new(tr("高级设置", "Advanced settings"))
+                                .text_size(px(12.))
+                                .text_color(p.foreground),
+                        )
+                        .child(
+                            Icon::new(if self.show_advanced {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(12.))
+                            .text_color(p.muted_fg),
+                        )
+                        .accessibility_label(tr("高级设置", "Advanced settings"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_advanced = !this.show_advanced;
+                            cx.notify();
+                        })),
                 ),
-            ))
+            )
+            .when(self.show_advanced, |element| {
+                element
+                    .child(labeled(
+                        p,
+                        tr("附加请求头", "Extra headers"),
+                        Input::new(&self.extra_headers),
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_6()
+                            .items_center()
+                            .child(
+                                Switch::new("provider-enabled")
+                                    .checked(self.enabled)
+                                    .label(tr("启用该上游", "Enable this upstream"))
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.enabled = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Switch::new("provider-stream-usage")
+                                    .checked(self.inject_stream_usage)
+                                    .label(tr(
+                                        "流式自动请求 usage",
+                                        "Request stream usage automatically",
+                                    ))
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.inject_stream_usage = *checked;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(hint(
+                        p,
+                        tr(
+                            "流式自动请求 usage 会在 stream=true 的请求中注入 stream_options.include_usage=true；若上游拒绝该字段，可关闭它，缺失的用量会被单独标记。",
+                            "Automatic stream usage adds stream_options.include_usage=true to stream=true requests. If the upstream rejects that field, turn this off; missing usage is reported separately.",
+                        ),
+                    ))
+            })
             .when_some(self.error.clone(), |element, message: String| {
                 element.child(error_box(p, message.as_str()))
             })
@@ -1989,9 +2023,291 @@ impl Render for ProviderForm {
     }
 }
 
+struct ModelSelectForm {
+    provider_form: Entity<ProviderForm>,
+    available: Vec<String>,
+    selected: Vec<String>,
+    search: Entity<InputState>,
+    _search_subscription: gpui_kit::Subscription,
+}
+
+impl ModelSelectForm {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        provider_form: Entity<ProviderForm>,
+        available: Vec<String>,
+        selected: Vec<String>,
+    ) -> Self {
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型", "Search models")));
+        let subscription = cx.subscribe_in(
+            &search,
+            window,
+            |_this: &mut Self, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        Self {
+            provider_form,
+            available,
+            selected,
+            search,
+            _search_subscription: subscription,
+        }
+    }
+
+    fn visible_models(&self, cx: &App) -> Vec<String> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        self.available
+            .iter()
+            .filter(|model| query.is_empty() || model.to_lowercase().contains(&query))
+            .cloned()
+            .collect()
+    }
+
+    fn toggle_model(&mut self, model: &str, checked: bool, cx: &mut Context<Self>) {
+        if checked {
+            if !self.selected.iter().any(|item| item == model) {
+                self.selected.push(model.to_string());
+            }
+        } else {
+            self.selected.retain(|item| item != model);
+        }
+        self.selected.sort();
+        self.selected.dedup();
+        cx.notify();
+    }
+
+    fn toggle_all_visible(&mut self, cx: &mut Context<Self>) {
+        let visible = self.visible_models(cx);
+        let all_selected =
+            !visible.is_empty() && visible.iter().all(|model| self.selected.contains(model));
+        if all_selected {
+            self.selected
+                .retain(|model| !visible.iter().any(|visible| visible == model));
+        } else {
+            for model in visible {
+                if !self.selected.contains(&model) {
+                    self.selected.push(model);
+                }
+            }
+        }
+        self.selected.sort();
+        self.selected.dedup();
+        cx.notify();
+    }
+
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut models = self.selected.clone();
+        models.sort();
+        models.dedup();
+        let provider_form = self.provider_form.clone();
+        window.close_dialog(cx);
+        provider_form.update(cx, |form, cx| form.set_allowed_models(models, cx));
+    }
+}
+
+impl Render for ModelSelectForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let visible = self.visible_models(cx);
+        let all_selected =
+            !visible.is_empty() && visible.iter().all(|model| self.selected.contains(model));
+        let checks: Vec<_> = visible
+            .iter()
+            .map(|model| {
+                let model = model.clone();
+                let for_toggle = model.clone();
+                Checkbox::new(format!("model-select-{model}"))
+                    .small()
+                    .checked(self.selected.contains(&model))
+                    .label(model)
+                    .on_change(cx.listener(move |this, checked, _, cx| {
+                        this.toggle_model(&for_toggle, *checked, cx);
+                    }))
+            })
+            .collect();
+        v_flex()
+            .gap_3()
+            .w_full()
+            .child(
+                Label::new(tr(
+                    "以下是上游接口返回的可用模型（包含当前已手动添加的模型），勾选的模型即为允许模型列表。",
+                    "These are the models returned by the upstream API (plus any manually added models); checked models become the allowed list.",
+                ))
+                .text_size(px(12.))
+                .text_color(p.muted_fg),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .w_full()
+                    .child(div().flex_1().min_w(px(0.)).child(Input::new(&self.search)))
+                    .child(
+                        Button::new("model-select-toggle-all")
+                            .small()
+                            .ghost()
+                            .label(if all_selected {
+                                tr("取消全选", "Clear all")
+                            } else {
+                                tr("全选", "Select all")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_visible(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("model-select-list")
+                    .w_full()
+                    .h(px(280.))
+                    .overflow_y_scrollbar()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .w_full()
+                            .when(checks.is_empty(), |element| {
+                                element.child(
+                                    Label::new(tr("没有匹配的模型", "No matching models"))
+                                        .text_size(px(11.))
+                                        .text_color(p.muted_fg),
+                                )
+                            })
+                            .children(checks),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("model-select-cancel")
+                            .label(tr("取消", "Cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("model-select-apply")
+                            .primary()
+                            .label(tr("更新列表", "Update list"))
+                            .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
+                    ),
+            )
+    }
+}
+
+struct AddModelForm {
+    provider_form: Entity<ProviderForm>,
+    model: Entity<InputState>,
+    error: Option<String>,
+}
+
+impl AddModelForm {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        provider_form: Entity<ProviderForm>,
+    ) -> Self {
+        let model = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                "输入上游支持的模型 ID",
+                "Enter a model ID supported by the upstream",
+            ))
+        });
+        Self {
+            provider_form,
+            model,
+            error: None,
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.model.read(cx).value().trim().to_string();
+        let model = match normalize_custom_model(&raw) {
+            Ok(model) => model,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let provider_form = self.provider_form.clone();
+        if provider_form.read(cx).allowed_models.contains(&model) {
+            self.error = Some(tr_string(
+                format!("模型「{model}」已在允许列表中"),
+                format!("“{model}” is already in the allowed list"),
+            ));
+            cx.notify();
+            return;
+        }
+        window.close_dialog(cx);
+        provider_form.update(cx, |form, cx| {
+            let mut models = form.allowed_models.clone();
+            models.push(model);
+            form.set_allowed_models(models, cx);
+        });
+    }
+}
+
+impl Render for AddModelForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        v_flex()
+            .gap_3()
+            .w_full()
+            .child(
+                Label::new(tr(
+                    "手动添加一个上游支持的模型 ID。新模型会加入允许列表，保存上游后生效。",
+                    "Manually add a model ID supported by the upstream. It joins the allowed list and takes effect when the upstream is saved.",
+                ))
+                .text_size(px(12.))
+                .text_color(p.muted_fg),
+            )
+            .child(Input::new(&self.model))
+            .when_some(self.error.clone(), |element, message| {
+                element.child(error_box(p, message.as_str()))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("add-model-cancel")
+                            .label(tr("取消", "Cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("add-model-submit")
+                            .primary()
+                            .label(tr("添加", "Add"))
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
+}
+
+fn open_model_picker(
+    window: &mut Window,
+    cx: &mut Context<ProviderForm>,
+    provider_form: Entity<ProviderForm>,
+    available: Vec<String>,
+    selected: Vec<String>,
+) {
+    let selector =
+        cx.new(|cx| ModelSelectForm::new(window, cx, provider_form, available, selected));
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(tr("选择模型", "Select models"))
+            .w(px(520.))
+            .child(selector.clone())
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_custom_expiry, parse_model_list};
+    use super::{normalize_custom_model, parse_custom_expiry};
 
     #[test]
     fn custom_expiry_accepts_documented_formats_and_rejects_garbage() {
@@ -2009,9 +2325,10 @@ mod tests {
     }
 
     #[test]
-    fn allowed_model_text_accepts_lines_commas_and_deduplicates() {
-        let parsed = parse_model_list("model-a,\n model-b\r\n;model-a\n\n");
-        assert_eq!(parsed, ["model-a", "model-b"]);
-        assert!(parse_model_list(" , \n ; ").is_empty());
+    fn custom_model_id_is_trimmed_and_rejects_blank_or_whitespace() {
+        assert_eq!(normalize_custom_model("  model-a  ").unwrap(), "model-a");
+        assert!(normalize_custom_model("   ").is_err());
+        assert!(normalize_custom_model("model a").is_err());
+        assert!(normalize_custom_model("model\na").is_err());
     }
 }

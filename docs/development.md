@@ -22,7 +22,7 @@ cargo build
 - `key_status_filter_hides_only_revoked_by_default`：默认只隐藏已吊销状态，未知状态保持可见；全选时包含已吊销。
 - `key_sorting_uses_column_direction_and_newest_first_ties`：名称升序 / 降序、用量降序、状态顺序、到期时间升序（永不过期排最后）。
 - `effective_models_intersect_and_empty_denies`：上游与 key 模型列表取交集，任一侧为空则不返回模型。
-- `allowed_model_text_accepts_lines_commas_and_deduplicates`：允许模型输入支持换行 / 逗号 / 分号 / 空格并去重。
+- `custom_model_id_is_trimmed_and_rejects_blank_or_whitespace`：手动添加模型时去除首尾空白，拒绝空值、空白字符和换行。
 - `upstream_model_ids_are_parsed_deduplicated_and_sorted`：解析上游 `/models` 的 `data[].id`，忽略空 ID、去重排序，并拒绝非 JSON、缺少 data 或空列表。
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
 - `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
@@ -66,9 +66,13 @@ D:\apps\Vaultkey\uninstall.exe /S
 |---|---|
 | ![表头状态筛选](screenshots/key-filter-default.png) | ![状态筛选面板](screenshots/key-filter-popover.png) |
 
-| 上游允许模型（实际拉取 `/models`，无内置模型） | 新建密钥：勾选该 key 允许的模型 |
+| 上游模型列表（从 `/models` 获取，可逐条移除） | 选择模型（搜索 / 全选 / 更新列表） |
 |---|---|
-| ![上游允许模型](screenshots/provider-models.png) | ![新建密钥允许模型](screenshots/new-key-dialog.png) |
+| ![上游模型列表](screenshots/provider-models.png) | ![选择模型](screenshots/model-select.png) |
+
+| 新建密钥：勾选该 key 允许的模型 |
+|---|
+| ![新建密钥允许模型](screenshots/new-key-dialog.png) |
 
 | 浅色主题 |
 |---|
