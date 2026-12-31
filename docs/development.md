@@ -11,10 +11,10 @@ cargo test --workspace
 cargo build
 ```
 
-当前测试（21 项）覆盖：
+当前测试（22 项）覆盖：
 
 - `crypto_store_and_key_lifecycle`：DPAPI 主密钥持久化、ChaCha20-Poly1305 加解密与 AAD、数据库 / WAL 中不出现明文、虚拟 key 创建 / reveal / rotate / revoke / 编辑（保留密钥与用量、清除首次使用期限、非法输入与已吊销拒绝）、自定义 `expires_at`、上游 key reveal、用量聚合与 exhausted 状态、上游更新 / 删除、模型允许列表规范化 / 去重与 key 子集校验。
-- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计；以及 `/v1/models` 按 key 过滤、上游与 key 模型白名单交集、未允许模型本地 403（不请求上游、不记用量）、缺失模型 400、空 key 列表拒绝调用；管理员模型拉取接口对已保存 provider（复用已存 key）与未保存表单（直接传 key）都正确带认证和附加请求头请求上游 `/models`，缺 key 返回 400。
+- `proxy_end_to_end_with_mock_upstream`：真实 HTTP 回环服务器 + 模拟上游，覆盖管理令牌与 Host 校验、测试连接、上游 key reveal 接口、非流式、SSE 流式 usage 解析与 `include_usage` 注入、预算耗尽、密钥编辑后提高预算恢复及旧密钥继续可用、轮换后旧密钥立即 401、上游 4xx 透传、缺失 usage 标记、每分钟限流、吊销、用量报表与审计；以及 `/v1/models` 按 key 过滤、上游与 key 模型白名单交集、未允许模型本地 403（不请求上游、不记用量）、缺失模型 400、空 key 列表拒绝调用；管理员模型拉取接口对已保存 provider（复用已存 key）与未保存表单（直接传 key）都正确带认证和附加请求头请求上游 `/models`，缺 key 返回 400；OpenCode Go 上游的连接测试、模型拉取与代理转发自动带 `x-opencode-session`，下游客户端同名 header 会透传，未提供时复用按虚拟密钥稳定的回退 ID。
 - 两个 SSE 解析单元测试（跨 chunk 边界、DeepSeek 缓存字段）。
 - `custom_expiry_accepts_documented_formats_and_rejects_garbage`：自定义过期时间的日期 / 日期时间解析与非法输入校验。
 - `theme_preference_roundtrips_and_bad_files_fall_back`：主题 / 语言 / 端口 / 监听 IP / 接入引导手动确认偏好的保存与读取、旧版配置缺少新增字段时的兼容、损坏配置文件降级。
@@ -24,6 +24,7 @@ cargo build
 - `effective_models_intersect_and_empty_denies`：上游与 key 模型列表取交集，任一侧为空则不返回模型。
 - `custom_model_id_is_trimmed_and_rejects_blank_or_whitespace`：手动添加模型时去除首尾空白，拒绝空值、空白字符和换行。
 - `upstream_model_ids_are_parsed_deduplicated_and_sorted`：解析上游 `/models` 的 `data[].id`，忽略空 ID、去重排序，并拒绝非 JSON、缺少 data 或空列表。
+- `opencode_go_session_header_is_added_without_overriding_explicit_values`：OpenCode Go 自动附带 `x-opencode-session`，禁用时不影响其他类型；显式配置的同名 header（大小写不敏感）优先；非法/空会话值会回退为生成的 `vaultkey-…` ID。
 - `proxy_urls_respect_loopback_and_wildcard_bindings`：代理监听地址为 `127.0.0.1`、`0.0.0.0`、指定 IP 或 IPv6 时的 URL 与 LAN 状态计算。
 - `peer_policy_allows_only_local_and_private_addresses`：代理来源白名单（回环、RFC1918、链路本地、Tailscale 共享段、IPv6 ULA / 链路本地、IPv4-mapped）与公网地址拒绝。
 - `firewall_script_is_narrowly_scoped_and_escapes_quotes`：Windows 防火墙脚本限定程序 / 端口 / 专用网络 / LocalSubnet，且正确转义带单引号的路径。
@@ -74,6 +75,10 @@ D:\apps\Vaultkey\uninstall.exe /S
 | 上游模型列表（从 `/models` 获取，可逐条移除） | 选择模型（搜索 / 全选 / 更新列表） |
 |---|---|
 | ![上游模型列表](screenshots/provider-models.png) | ![选择模型](screenshots/model-select.png) |
+
+| OpenCode Go：默认 Base URL 与自动会话头提示 |
+|---|
+| ![OpenCode Go 上游](screenshots/upstream-opencode-go.png) |
 
 | 新建密钥：勾选该 key 允许的模型 |
 |---|

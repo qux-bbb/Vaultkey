@@ -83,6 +83,10 @@ pub struct ProviderModelsRequest {
     /// used; Base URL and extra headers come from the form being edited.
     #[serde(default)]
     pub provider_id: Option<String>,
+    /// Provider kind currently selected in the editor. Used to attach
+    /// kind-specific required headers (for example OpenCode Go's session).
+    #[serde(default)]
+    pub kind: String,
     pub base_url: String,
     #[serde(default)]
     pub api_key: Option<String>,

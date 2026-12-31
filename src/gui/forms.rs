@@ -1358,32 +1358,18 @@ impl Render for PortForm {
 fn default_base(kind: &str) -> &'static str {
     match kind {
         "deepseek" => "https://api.deepseek.com/v1",
+        "opencode_go" => "https://opencode.ai/zen/go/v1",
+        "openai_compat" => "https://gateway.example/v1",
         _ => "",
     }
 }
 
-fn base_placeholder(kind: &str) -> &'static str {
-    match kind {
-        "deepseek" => "https://api.deepseek.com/v1",
-        "opencode_go" => tr(
-            "OpenCode Go 的 OpenAI 兼容 Base URL（以 /v1 结尾）",
-            "OpenCode Go OpenAI-compatible Base URL (ending in /v1)",
-        ),
-        _ => "https://api.openai.com/v1",
-    }
-}
-
 fn headers_placeholder(kind: &str) -> &'static str {
-    match kind {
-        "opencode_go" => tr(
-            "{\"x-opencode-session\":\"…\"}（JSON，可选）",
-            "{\"x-opencode-session\":\"…\"} (JSON, optional)",
-        ),
-        _ => tr(
-            "{\"X-Custom-Header\":\"value\"}（JSON，可选）",
-            "{\"X-Custom-Header\":\"value\"} (JSON, optional)",
-        ),
-    }
+    let _ = kind;
+    tr(
+        "{\"X-Custom-Header\":\"value\"}（JSON，可选）",
+        "{\"X-Custom-Header\":\"value\"} (JSON, optional)",
+    )
 }
 
 enum SaveProvider {
@@ -1456,7 +1442,7 @@ impl ProviderForm {
         });
         let base_url = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(base_placeholder(&kind))
+                .placeholder(default_base(&kind))
                 .default_value(base_value)
         });
         let api_key = cx.new(|cx| {
@@ -1550,6 +1536,7 @@ impl ProviderForm {
         };
         let request = ProviderModelsRequest {
             provider_id: self.editing_id.clone(),
+            kind: self.kind.clone(),
             base_url,
             api_key: if api_key.is_empty() {
                 None
@@ -1818,7 +1805,25 @@ impl Render for ProviderForm {
                     )
                     .child(h_flex().gap_2().flex_wrap().children(kind_buttons)),
             )
+            .when(self.kind == "opencode_go", |element| {
+                element.child(hint(
+                    p,
+                    tr(
+                        "OpenCode Go 所需的 x-opencode-session 会自动附带：下游请求带有同名 header 时会透传，否则按虚拟密钥生成稳定会话 ID；也可在「高级设置」的附加请求头里填写同名 header 覆盖。",
+                        "OpenCode Go's required x-opencode-session is added automatically: a matching downstream header is forwarded, otherwise a stable per-key session ID is used. You can override it with an explicit header under Advanced settings.",
+                    ),
+                ))
+            })
             .child(labeled(p, "Base URL", Input::new(&self.base_url)))
+            .when(self.kind == "openai_compat", |element| {
+                element.child(hint(
+                    p,
+                    tr(
+                        "https://gateway.example/v1 是示例地址，请替换为你的实际 OpenAI 兼容网关（通常以 /v1 结尾）。",
+                        "https://gateway.example/v1 is an example; replace it with your real OpenAI-compatible gateway (usually ending in /v1).",
+                    ),
+                ))
+            })
             .child(labeled(
                 p,
                 if editing {

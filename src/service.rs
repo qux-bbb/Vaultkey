@@ -9,9 +9,10 @@ use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
 use crate::models::{ProviderSecret, TestResult};
-use crate::util::truncate_chars;
+use crate::util::{now_secs, random_hex, truncate_chars};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+pub const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
 
 pub fn build_http_client() -> Result<Client, String> {
     Client::builder()
@@ -36,19 +37,66 @@ pub fn auth_builder(req: RequestBuilder, api_key: &str) -> RequestBuilder {
     req.header(AUTHORIZATION, format!("Bearer {api_key}"))
 }
 
+/// A usable session header value must be a short, non-empty ASCII token.
+pub fn normalize_session_id(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty() && value.len() <= 256 && value.bytes().all(|byte| byte.is_ascii_graphic()))
+        .then_some(value)
+}
+
+/// Headers sent to an upstream. For OpenCode Go, `x-opencode-session` is
+/// required: an explicit entry in `extra_headers` wins, then a caller-provided
+/// session id (an inbound client session or a stable fallback), and finally a
+/// generated id. Other provider kinds receive only their configured headers.
+pub fn upstream_headers(
+    kind: &str,
+    extra_headers: &BTreeMap<String, String>,
+    session_id: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut headers = extra_headers.clone();
+    if kind == "opencode_go"
+        && !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(OPENCODE_SESSION_HEADER))
+    {
+        let session = session_id
+            .and_then(normalize_session_id)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "vaultkey-{}",
+                    random_hex(8).unwrap_or_else(|_| now_secs().to_string())
+                )
+            });
+        headers.insert(OPENCODE_SESSION_HEADER.to_string(), session);
+    }
+    headers
+}
+
+fn provider_headers(provider: &ProviderSecret) -> BTreeMap<String, String> {
+    let fallback = format!("vaultkey-{}", provider.view.id);
+    upstream_headers(
+        &provider.view.kind,
+        &provider.view.extra_headers,
+        Some(&fallback),
+    )
+}
+
 /// Fetch model IDs from an upstream `/models` endpoint. Used by the provider
 /// editor's "fetch from upstream" button; credentials are sent only in the
 /// request header and never logged here.
 pub async fn fetch_models(
     client: &Client,
+    kind: &str,
     base_url: &str,
     api_key: &str,
     extra_headers: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let headers = upstream_headers(kind, extra_headers, None);
     let request = with_extra_headers(
         auth_builder(client.get(&url), api_key).header(ACCEPT, "application/json"),
-        extra_headers,
+        &headers,
     );
     let response = tokio::time::timeout(TEST_TIMEOUT, request.send())
         .await
@@ -111,9 +159,10 @@ pub async fn test_provider(client: &Client, provider: &ProviderSecret) -> TestRe
 async fn probe(client: &Client, provider: &ProviderSecret, started: Instant) -> TestResult {
     let base = provider.view.base_url.trim_end_matches('/');
     let url = format!("{base}/models");
+    let headers = provider_headers(provider);
     let request = with_extra_headers(
         auth_builder(client.get(&url), &provider.api_key).header(ACCEPT, "application/json"),
-        &provider.view.extra_headers,
+        &headers,
     );
     let response = match request.send().await {
         Ok(r) => r,
@@ -203,12 +252,13 @@ async fn probe_chat(
         "max_tokens": 1,
         "stream": false
     });
+    let headers = provider_headers(provider);
     let request = with_extra_headers(
         auth_builder(client.post(&url), &provider.api_key)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json")
             .json(&body),
-        &provider.view.extra_headers,
+        &headers,
     );
     let response = match request.send().await {
         Ok(r) => r,
@@ -315,7 +365,9 @@ fn network_failure(started: Instant, error: &reqwest::Error) -> TestResult {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_model_ids;
+    use std::collections::BTreeMap;
+
+    use super::{OPENCODE_SESSION_HEADER, normalize_session_id, parse_model_ids, upstream_headers};
 
     #[test]
     fn upstream_model_ids_are_parsed_deduplicated_and_sorted() {
@@ -333,5 +385,28 @@ mod tests {
         assert!(parse_model_ids("not json").is_err());
         assert!(parse_model_ids(r#"{"data":[]}"#).is_err());
         assert!(parse_model_ids(r#"{"models":["x"]}"#).is_err());
+    }
+
+    #[test]
+    fn opencode_go_session_header_is_added_without_overriding_explicit_values() {
+        let empty = BTreeMap::new();
+        assert!(upstream_headers("deepseek", &empty, Some("session-1")).is_empty());
+        assert!(upstream_headers("openai_compat", &empty, Some("session-1")).is_empty());
+
+        let generated = upstream_headers("opencode_go", &empty, Some("session-1"));
+        assert_eq!(generated.get(OPENCODE_SESSION_HEADER).unwrap(), "session-1");
+
+        let generated = upstream_headers("opencode_go", &empty, Some("bad session"));
+        let session = generated.get(OPENCODE_SESSION_HEADER).unwrap();
+        assert!(session.starts_with("vaultkey-"));
+        assert!(normalize_session_id(session).is_some());
+
+        let configured = BTreeMap::from([(
+            "X-OpenCode-Session".to_string(),
+            "configured-session".to_string(),
+        )]);
+        let headers = upstream_headers("opencode_go", &configured, Some("client-session"));
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers["X-OpenCode-Session"], "configured-session");
     }
 }

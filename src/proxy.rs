@@ -26,7 +26,7 @@ use crate::config::AppConfig;
 use crate::models::{
     ErrorEnvelope, ProviderSecret, TokenUsage, UsageRecordInput, effective_allowed_models,
 };
-use crate::service::{auth_builder, with_extra_headers};
+use crate::service::{OPENCODE_SESSION_HEADER, auth_builder, upstream_headers, with_extra_headers};
 use crate::state::AppState;
 use crate::store::{StoreError, hash_token, key_status, parse_virtual_token};
 use crate::util::{now_secs, random_hex};
@@ -356,6 +356,18 @@ async fn chat_completions(
         "req_{}",
         random_hex(8).unwrap_or_else(|_| format!("{:x}", now_secs()))
     );
+    // OpenCode Go requires x-opencode-session on inference requests. An
+    // explicit header in the provider settings wins; otherwise preserve the
+    // client's conversation id, falling back to a stable id for this key.
+    let fallback_session = format!("vaultkey-{key_id}");
+    let incoming_session = headers
+        .get(OPENCODE_SESSION_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let headers_for_upstream = upstream_headers(
+        &provider.view.kind,
+        &provider.view.extra_headers,
+        Some(incoming_session.unwrap_or(&fallback_session)),
+    );
     let started = Instant::now();
     let url = format!(
         "{}/chat/completions",
@@ -371,7 +383,7 @@ async fn chat_completions(
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, accept)
             .body(upstream_body),
-        &provider.view.extra_headers,
+        &headers_for_upstream,
     );
 
     let response = match tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, request.send()).await {

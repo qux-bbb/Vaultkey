@@ -200,6 +200,15 @@ async fn fetch_provider_models(
         return error_response(StatusCode::BAD_REQUEST, "validation_error", message);
     }
     let base_url = normalize_base_url(&req.base_url);
+    let kind = if req.kind.trim().is_empty() {
+        req.provider_id
+            .as_deref()
+            .and_then(|id| state.store.get_provider_view(id).ok())
+            .map(|provider| provider.kind)
+            .unwrap_or_default()
+    } else {
+        req.kind.trim().to_string()
+    };
     let api_key = match req
         .api_key
         .as_deref()
@@ -221,7 +230,7 @@ async fn fetch_provider_models(
             }
         },
     };
-    match fetch_models(&state.http, &base_url, &api_key, &req.extra_headers).await {
+    match fetch_models(&state.http, &kind, &base_url, &api_key, &req.extra_headers).await {
         Ok(models) => Json(ProviderModelsResponse { models }).into_response(),
         Err(message) => error_response(StatusCode::BAD_GATEWAY, "models_fetch_failed", message),
     }

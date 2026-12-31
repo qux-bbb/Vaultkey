@@ -390,6 +390,7 @@ impl Mock {
             "endpoint": endpoint,
             "authorization": headers.get("authorization").and_then(|v| v.to_str().ok()),
             "x_test_header": headers.get("x-test-header").and_then(|v| v.to_str().ok()),
+            "x_opencode_session": headers.get("x-opencode-session").and_then(|v| v.to_str().ok()),
             "body": body,
         });
         self.requests.lock().unwrap().push(entry);
@@ -1349,6 +1350,101 @@ async fn proxy_end_to_end_with_mock_upstream() {
     .await
     .unwrap();
     assert!(audit_a.iter().any(|entry| entry.action == "reveal"));
+
+    // --- OpenCode Go: session header on tests, model fetch and proxying ---
+    let response = admin_patch(
+        &client,
+        &admin,
+        &token,
+        &format!("/providers/{}", provider.id),
+        &json!({"kind": "opencode_go"}),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+
+    let test: TestResult = admin_post_empty(
+        &client,
+        &admin,
+        &token,
+        &format!("/providers/{}/test", provider.id),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(test.ok, "OpenCode Go connection test should pass: {test:?}");
+    assert_eq!(
+        mock_state.last("models")["x_opencode_session"],
+        format!("vaultkey-{}", provider.id)
+    );
+
+    let fetched: ProviderModelsResponse = admin_post(
+        &client,
+        &admin,
+        &token,
+        "/providers/models",
+        &json!({
+            "provider_id": provider.id,
+            "base_url": format!("http://{mock_addr}/v1"),
+            "extra_headers": {"x-test-header": "abc"}
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(fetched.models, ["mock-model"]);
+    let models_session = mock_state.last("models")["x_opencode_session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        models_session.starts_with("vaultkey-"),
+        "OpenCode Go model fetch should carry a session header: {models_session}"
+    );
+
+    let response = client
+        .post(format!("{proxy}/chat/completions"))
+        .header("authorization", format!("Bearer {}", rotated.secret))
+        .header("x-opencode-session", "client-session-42")
+        .json(&json!({"model": "mock-model", "messages": [{"role": "user", "content": "session"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        mock_state.last("chat")["x_opencode_session"],
+        "client-session-42",
+        "a downstream per-conversation session should be forwarded"
+    );
+
+    let response = proxy_post(
+        &client,
+        &proxy,
+        &rotated.secret,
+        &json!({"model": "mock-model", "messages": [{"role": "user", "content": "fallback"}]}),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let fallback_session = format!("vaultkey-{}", key_a.id);
+    assert_eq!(
+        mock_state.last("chat")["x_opencode_session"],
+        fallback_session,
+        "clients without a session header get a stable id for this virtual key"
+    );
+    let response = proxy_post(
+        &client,
+        &proxy,
+        &rotated.secret,
+        &json!({"model": "mock-model", "messages": [{"role": "user", "content": "fallback again"}]}),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        mock_state.last("chat")["x_opencode_session"],
+        fallback_session,
+        "the generated session id stays stable across requests"
+    );
 
     // --- overview aggregates ---
     let overview: Overview = admin_get(&client, &admin, &token, "/overview")
